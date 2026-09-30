@@ -217,6 +217,9 @@ slack:
   response_url_base: https://hooks.slack.com
   # Optional: trusted origins for event receivers outside the public internet.
   event_subscription_allowed_origins: [https://receiver.internal:8080]
+  event_subscriptions:
+    - url: http://localhost:3000/slack/events
+      events: [message, app_mention]
 ```
 
 When no OAuth apps are configured, the emulator accepts any `client_id`. With apps configured, strict validation is enforced for `client_id`, `client_secret`, and `redirect_uri`.
@@ -226,6 +229,9 @@ When no OAuth apps are configured, the emulator accepts any `client_id`. With ap
 `response_url_base` controls interaction `response_url` values and must be an origin only, with no path, query, or fragment. With `https://hooks.slack.com`, payloads contain `https://hooks.slack.com/actions/<id>`; without it they use `<baseUrl>/_slack/response/<id>`. Both `POST /actions/:id` and `POST /_slack/response/:id` are served locally.
 
 `signing_secret` signs every outbound event subscription callback. Configure the receiving app with the same secret; signed callbacks include `X-Slack-Request-Timestamp` and `X-Slack-Signature`, with `X-Slack-Signature` set to `v0=<HMAC-SHA256(secret, "v0:<timestamp>:<raw-body>")>`. Verify against the unparsed request body. An app-level `event_subscriptions.signing_secret` overrides the global secret for that app. When the secret is absent or empty, callbacks are unsigned.
+
+`event_subscriptions` registers Events API request URLs. The emulator POSTs each `event_callback` envelope to every matching `url`; omit `events` to receive all event types.
+
 
 ## API Endpoints
 
