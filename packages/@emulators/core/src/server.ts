@@ -105,10 +105,7 @@ export function createServer(plugin: ServicePlugin, options: ServerOptions = {})
     });
   }
 
-  const dispose = plugin.register(app, store, webhooks, baseUrl, tokenMap, { baseUrlDerived: options.baseUrlDerived });
-  const close = async () => {
-    if (dispose) await dispose();
-  };
+  plugin.register(app, store, webhooks, baseUrl, tokenMap, { baseUrlDerived: options.baseUrlDerived });
 
   app.notFound((c) => renderError(notFound(), c));
 

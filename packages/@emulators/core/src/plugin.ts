@@ -18,11 +18,8 @@ export interface RegisterOptions {
   baseUrlDerived?: boolean;
 }
 
-export type ServicePluginDisposer = () => Promise<void>;
-
 export interface ServicePlugin {
   name: string;
-  /** May return a disposer that the host awaits when the emulator closes. */
   register(
     app: Hono<AppEnv>,
     store: Store,
@@ -30,7 +27,7 @@ export interface ServicePlugin {
     baseUrl: string,
     tokenMap?: TokenMap,
     options?: RegisterOptions,
-  ): void | ServicePluginDisposer;
+  ): void;
   seed?(store: Store, baseUrl: string): void;
   /** Where this API accepts a token besides the Authorization header, such as a form body argument. */
   requestToken?: RequestTokenReader;
