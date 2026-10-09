@@ -274,7 +274,15 @@ export function conversationsRoutes(ctx: RouteContext): void {
     const authUserId = getAuthUserId(authUser);
     if (!canReadConversation(ch, authSlackUser, authUserId)) return slackError(c, "not_in_channel");
 
-    return slackOk(c, { channel: formatChannel(ch, authUserId, authSlackUser?.name) });
+    const channelInfo = formatChannel(ch, authUserId, authSlackUser?.name);
+    if (!channelInfo.is_member) return slackOk(c, { channel: channelInfo });
+    // Messages after the viewer's read cursor, as Slack reports for user tokens; thread replies and their own don't count.
+    const lastRead = ch.last_read?.[authUserId] ?? "0000000000.000000";
+    const unread = ss()
+      .messages.findBy("channel_id", ch.channel_id)
+      .filter((m) => m.ts > lastRead && (!m.thread_ts || m.thread_ts === m.ts));
+    const display = unread.filter((m) => m.user !== authUserId && !m.subtype?.startsWith("channel_")).length;
+    return slackOk(c, { channel: { ...channelInfo, unread_count: unread.length, unread_count_display: display } });
   });
 
   // conversations.create

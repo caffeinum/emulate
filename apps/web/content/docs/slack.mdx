@@ -33,7 +33,7 @@ Scope checks are relaxed by default for local development. Set `slack.strict_sco
 ## Conversations
 
 - `POST /api/conversations.list` - list conversations (cursor pagination, `types`, `exclude_archived`)
-- `POST /api/conversations.info` - get channel info
+- `POST /api/conversations.info` - get channel info, with `last_read`, `unread_count`, and `unread_count_display` for members
 - `POST /api/conversations.create` - create channel
 - `POST /api/conversations.archive` - archive channel
 - `POST /api/conversations.unarchive` - restore archived channel
