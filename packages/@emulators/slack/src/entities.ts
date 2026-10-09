@@ -188,6 +188,7 @@ export interface SlackOAuthApp extends Entity {
   bot_name?: string;
   interactivity_url?: string;
   event_subscriptions?: SlackEventSubscription;
+  bot_icon?: string;
 }
 
 export interface SlackInstallation extends Entity {
@@ -203,7 +204,7 @@ export interface SlackInstallation extends Entity {
   user_scopes: string[];
 }
 
-export type SlackTokenType = "bot" | "user" | "test";
+export type SlackTokenType = "bot" | "user" | "app" | "test";
 
 export interface SlackToken extends Entity {
   token: string;

@@ -1147,6 +1147,26 @@ Slack message text is limited to 40,000 Unicode characters across chat writes, i
 
 `conversations.history` and `conversations.replies` accept `oldest` and `latest` Slack timestamps. A message with either bound timestamp is excluded unless `inclusive` is set, a bound of `0` or an empty string means no bound, and a malformed bound returns `invalid_ts_oldest` or `invalid_ts_latest`. `conversations.replies` applies the bounds to replies and always returns the parent message.
 
+### Socket Mode, emoji, bot profiles
+
+```yaml
+slack:
+  oauth_apps:
+    - { client_id: relay.app, client_secret: s, name: Relay, redirect_uris: [], app_id: A0RELAY, bot_id: B0RELAY, bot_user_id: U0RELAYBOT, bot_icon: https://example.com/relay.png }
+  tokens:
+    - { token: xapp-1-relay, type: app, app_id: A0RELAY }
+    - { token: xoxb-relay, type: bot, user: U0RELAYBOT, bot_id: B0RELAY }
+  emoji: { party: https://example.com/party.gif, tada: "alias:party" }
+  edit_window_minutes: 15
+```
+
+- Socket Mode: `apps.connections.open` with an `xapp-` token returns a one-time `ws://127.0.0.1:<port>/link/?ticket=...` url. The socket sends `hello`, then every event the emulator dispatches as an `events_api` envelope (one connection per app gets each envelope) and expects `{"envelope_id"}` acks. `GET /_slack/socket_mode` lists connections and unacked envelopes; `POST /_slack/socket_mode/disconnect` with an optional `reason` (`refresh_requested` by default, `warning`, `link_disabled`) and `app_id` sends a `disconnect` frame, closing the socket unless the reason is `warning`. Works with `@slack/socket-mode` and Bolt.
+- `emoji.list` returns the seeded `emoji` map. `admin.emoji.add`, `admin.emoji.addAlias`, and `admin.emoji.remove` change it and dispatch `emoji_changed`.
+- Messages posted with a bot token, or with `bot_id`, carry `bot_id`, `app_id`, and `bot_profile`. Set the icon with `bot_icon` on an OAuth app or `icon` on a `bots` entry.
+- `reply_broadcast: true` on a thread reply gives it subtype `thread_broadcast`, and it shows in `conversations.history`.
+- With `edit_window_minutes`, `chat.update` returns `edit_window_closed` for messages older than the window (`0` closes it immediately).
+- `conversations.mark` sets the `last_read` that `conversations.info` returns, and dispatches `channel_marked`, `group_marked`, `im_marked`, or `mpim_marked`.
+
 ### Auth & Chat
 Slack accepts the token as an `Authorization: Bearer <token>` header, or as a `token` parameter in an `application/x-www-form-urlencoded` request body. Slack does not accept a token in the query string, and a JSON request must send it in the header. For compatibility, the emulator also accepts a `token` argument for `auth.revoke` and `apps.uninstall` in a JSON body or the query string.
 
@@ -1327,9 +1347,9 @@ App event receivers are reached only at validated addresses. A `request_url` hos
 
 To test bot handlers, invite an installed app's `bot_user_id` with `conversations.invite`, subscribe to `app_mention`, then post text containing `<@BOT_USER_ID>` with `chat.postMessage`. Channel mentions produce one callback per mentioned app, with outer `api_app_id`, inner `event_ts`, and the original message and thread identity. DMs and MPIMs use `message` events.
 
-Slack scope checks are relaxed by default so local tests can use simple bearer tokens. Set `slack.strict_scopes: true` in seed config to make supported Web API methods return Slack-style `missing_scope` errors with `needed` and `provided` fields. Strict mode checks `chat:write`, `channels:read`, `channels:history`, `channels:join`, `channels:manage`, `channels:write`, `groups:read`, `groups:history`, `groups:write`, `im:read`, `im:history`, `im:write`, `mpim:read`, `mpim:history`, `mpim:write`, `users:read`, `users:read.email`, `users.profile:read`, `users.profile:write`, `users:write`, `files:read`, `files:write`, `pins:read`, `pins:write`, `bookmarks:read`, `bookmarks:write`, `reactions:read`, `reactions:write`, `search:read`, `team:read`, `usergroups:read`, `usergroups:write`, and `admin.conversations:write`. Slack lists no method-specific scopes for `views.publish`, `views.open`, `views.update`, or `views.push`, so the emulator requires auth but does not add strict-scope checks for those methods. Strict mode also rejects tokens the emulator did not issue: a token that does not come from seed config, server options, or an OAuth exchange returns `invalid_auth` instead of acting as the default user.
+Slack scope checks are relaxed by default so local tests can use simple bearer tokens. Set `slack.strict_scopes: true` in seed config to make supported Web API methods return Slack-style `missing_scope` errors with `needed` and `provided` fields. Strict mode checks `chat:write`, `channels:read`, `channels:history`, `channels:join`, `channels:manage`, `channels:write`, `groups:read`, `groups:history`, `groups:write`, `im:read`, `im:history`, `im:write`, `mpim:read`, `mpim:history`, `mpim:write`, `users:read`, `users:read.email`, `users.profile:read`, `users.profile:write`, `users:write`, `files:read`, `files:write`, `pins:read`, `pins:write`, `bookmarks:read`, `bookmarks:write`, `reactions:read`, `reactions:write`, `search:read`, `team:read`, `usergroups:read`, `usergroups:write`, `search:read`, `emoji:read`, `usergroups:read`, and `admin.conversations:write`. Slack lists no method-specific scopes for `views.publish`, `views.open`, `views.update`, or `views.push`, so the emulator requires auth but does not add strict-scope checks for those methods. Strict mode also rejects tokens the emulator did not issue: a token that does not come from seed config, server options, or an OAuth exchange returns `invalid_auth` instead of acting as the default user.
 
-Current Slack limits: Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, Socket Mode, slash commands, shortcuts, and interaction types other than button actions and modal submissions, reminders, stars, calls, canvases, lists, functions, workflows, chat streaming, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
+Current Slack limits: Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, slash commands, shortcuts, and interaction types other than button actions and modal submissions, reminders, stars, calls, canvases, lists, functions, workflows, chat streaming, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
 
 ## Resend API
 

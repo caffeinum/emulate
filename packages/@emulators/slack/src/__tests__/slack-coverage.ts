@@ -751,10 +751,36 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
   {
     family: "socket_mode",
     method: "apps.connections.open",
-    route: "N/A",
-    status: "not_started",
-    testedBy: [],
-    notes: "Future work only if a local WebSocket Socket Mode surface is needed.",
+    route: "POST /api/apps.connections.open",
+    status: "supported",
+    testedBy: ["slack-socket-mode.test.ts"],
+    notes:
+      "xapp- tokens get a one-time ws:// url on a private port. Sends hello, events_api envelopes for every dispatched event, tracks acks, and pings every 10s.",
+  },
+  {
+    family: "socket_mode",
+    method: "_slack.socket_mode",
+    route: ["GET /_slack/socket_mode", "POST /_slack/socket_mode/disconnect"],
+    status: "supported",
+    testedBy: ["slack-socket-mode.test.ts"],
+    notes:
+      "Emulator control: lists connections and unacked envelopes, and sends disconnect frames (refresh_requested, warning, link_disabled).",
+  },
+  {
+    family: "emoji",
+    method: "emoji.list",
+    route: "POST /api/emoji.list",
+    status: "supported",
+    testedBy: ["slack-workspace.test.ts"],
+    notes: "Returns the seeded emoji map; aliases are alias:name values.",
+  },
+  {
+    family: "emoji",
+    method: "admin.emoji.*",
+    route: ["POST /api/admin.emoji.add", "POST /api/admin.emoji.addAlias", "POST /api/admin.emoji.remove"],
+    status: "partial",
+    testedBy: ["slack-workspace.test.ts"],
+    notes: "Adds, aliases, and removes custom emoji and dispatches emoji_changed. rename and list are not emulated.",
   },
   {
     family: "admin",

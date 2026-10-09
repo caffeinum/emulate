@@ -148,10 +148,12 @@ export async function startSlackTestEmulator(
   return {
     ...setup,
     url,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: async () => {
+      await slackPlugin.close?.(store);
+      await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
-      }),
+      });
+    },
   };
 }
 

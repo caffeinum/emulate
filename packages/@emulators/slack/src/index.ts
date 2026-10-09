@@ -45,6 +45,8 @@ import { eventSubscriptionRoutes } from "./routes/event-subscriptions.js";
 import { interactionRoutes } from "./routes/interactions.js";
 import { slackRequestHeaders } from "./signing.js";
 import { inspectorRoutes } from "./routes/inspector.js";
+import { emojiRoutes, SLACK_EMOJI_KEY } from "./routes/emoji.js";
+import { socketModeRoutes } from "./socket-mode.js";
 
 export { getSlackStore, type SlackStore } from "./store.js";
 export * from "./entities.js";
@@ -86,6 +88,7 @@ export interface SlackSeedConfig {
   }>;
   bots?: Array<{
     name: string;
+    icon?: string;
   }>;
   usergroups?: Array<{
     name: string;
@@ -112,6 +115,7 @@ export interface SlackSeedConfig {
       bot_events?: string[] | string;
       signing_secret?: string;
     };
+    bot_icon?: string;
   }>;
   tokens?: Array<{
     token: string;
@@ -130,6 +134,8 @@ export interface SlackSeedConfig {
     channel: string;
     label?: string;
   }>;
+  emoji?: Record<string, string>;
+  edit_window_minutes?: number;
   strict_scopes?: boolean;
   signing_secret?: string;
   verification_token?: string;
@@ -175,6 +181,7 @@ const DEFAULT_SLACK_SCOPES = [
   "team:read",
   "usergroups:read",
   "usergroups:write",
+  "emoji:read",
 ];
 
 function seedDefaults(store: Store, _baseUrl: string): void {
@@ -408,13 +415,16 @@ export function seedFromConfig(
   if (config.bots) {
     for (const b of config.bots) {
       const existing = ss.bots.all().find((eb) => eb.name === b.name);
-      if (existing) continue;
+      if (existing) {
+        if (b.icon) ss.bots.update(existing.id, { icons: { image_48: b.icon } });
+        continue;
+      }
 
       ss.bots.insert({
         bot_id: generateSlackId("B"),
         name: b.name,
         deleted: false,
-        icons: { image_48: "" },
+        icons: { image_48: b.icon ?? "" },
       });
     }
   }
@@ -452,6 +462,7 @@ export function seedFromConfig(
         ...(oa.event_subscriptions
           ? { event_subscriptions: seedEventSubscription(store, oa.event_subscriptions) }
           : {}),
+        bot_icon: oa.bot_icon,
       });
     }
 
@@ -519,6 +530,17 @@ export function seedFromConfig(
     ss.channels.update(channel.id, { members, num_members: members.length });
   }
 
+  if (config.emoji) {
+    store.setData(SLACK_EMOJI_KEY, {
+      ...(store.getData<Record<string, string>>(SLACK_EMOJI_KEY) ?? {}),
+      ...config.emoji,
+    });
+  }
+
+  if (config.edit_window_minutes !== undefined) {
+    store.setData("slack.edit_window_minutes", config.edit_window_minutes);
+  }
+
   if (config.signing_secret !== undefined) {
     store.setData("slack.signing_secret", config.signing_secret);
   }
@@ -559,6 +581,8 @@ export function seedFromConfig(
 function slackWebApiAcceptsGet(method: string, path: string): boolean {
   return method.toUpperCase() === "POST" && (path === "/api" || path.startsWith("/api/"));
 }
+
+const socketModeStops = new WeakMap<Store, () => Promise<void>>();
 
 export const slackPlugin: ServicePlugin = {
   name: "slack",
@@ -634,10 +658,17 @@ export const slackPlugin: ServicePlugin = {
       interactionRoutes(ctx);
       eventRetryRoutes(ctx);
       eventSubscriptionRoutes(ctx);
+      emojiRoutes(ctx);
+      socketModeStops.set(store, socketModeRoutes(ctx));
       inspectorRoutes(ctx);
     } finally {
       app.on = originalOn;
     }
+  },
+  async close(store: Store): Promise<void> {
+    const stop = socketModeStops.get(store);
+    socketModeStops.delete(store);
+    await stop?.();
   },
   seed(store: Store, baseUrl: string): void {
     seedDefaults(store, baseUrl);
@@ -725,6 +756,7 @@ function seedOAuthInstallation(
     throw new Error(`Slack bot ${existingBot.bot_id} already uses bot user ${existingBot.user_id}`);
   }
   const botId = app.bot_id ?? existingBot?.bot_id ?? generateSlackId("B");
+  const icon = app.bot_icon ?? existingBot?.icons.image_48 ?? "";
   const botUserId = app.bot_user_id ?? existingBot?.user_id ?? generateSlackId("U");
   const bot =
     existingBot ??
@@ -734,11 +766,11 @@ function seedOAuthInstallation(
       user_id: botUserId,
       name: botName,
       deleted: false,
-      icons: { image_48: "" },
+      icons: { image_48: icon },
     });
 
-  if (bot.app_id !== appId || bot.user_id !== botUserId) {
-    ss.bots.update(bot.id, { app_id: appId, user_id: botUserId });
+  if (bot.app_id !== appId || bot.user_id !== botUserId || bot.icons.image_48 !== icon) {
+    ss.bots.update(bot.id, { app_id: appId, user_id: botUserId, icons: { image_48: icon } });
   }
   if (!app.bot_id || !app.bot_user_id || !app.bot_name) {
     ss.oauthApps.update(app.id, {
@@ -762,8 +794,8 @@ function seedOAuthInstallation(
         display_name: botName,
         real_name: app.name,
         email: `${botName}@bots.emulate.dev`,
-        image_48: "",
-        image_192: "",
+        image_48: icon,
+        image_192: icon,
         real_name_normalized: app.name,
         display_name_normalized: botName,
         status_text: "",
