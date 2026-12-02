@@ -205,7 +205,7 @@ These methods operate on the emulated workspace without Slack's Enterprise plan 
 
 ### Slack Connect fixtures
 
-Seed a user with a different `team_id` to test messages from another workspace. `users.info` and `users.list` return that user's workspace and `is_stranger` flag. Omitted user teams default to the emulated workspace. `is_stranger` defaults to `false` and can be seeded to model a user outside the app's visible shared channels.
+Seed a user with a different `team_id` to test messages from another workspace. `users.info` and `users.list` return that user's workspace and `is_stranger` flag. Omitted user teams default to the emulated workspace. `is_stranger` defaults to `false` and can be seeded to model a user outside the app's visible shared channels. Users also carry `is_email_confirmed`, which is `true` for seeded humans and `false` for bots; seed `is_email_confirmed: false` to model an external user whose email Slack hasn't confirmed.
 
 ```yaml
 slack:

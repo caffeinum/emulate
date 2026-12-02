@@ -47,6 +47,8 @@ export interface SlackUser extends Entity {
   email: string;
   is_admin: boolean;
   is_bot: boolean;
+  /** Slack confirms a human's email; omitted means confirmed unless the user is a bot. */
+  is_email_confirmed?: boolean;
   deleted: boolean;
   profile: SlackUserProfile;
   presence?: SlackPresence;
