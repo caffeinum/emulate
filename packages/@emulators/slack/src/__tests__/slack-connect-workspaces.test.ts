@@ -17,6 +17,13 @@ const connectSeed: SlackSeedConfig = {
   users: [
     { id: "UHOMEUSER1", name: "home-user", email: "home@home.example" },
     { id: "UPARTNER01", name: "partner-user", team: "TPARTNER01", email: "pat@partner.example" },
+    {
+      id: "UPARTNER02",
+      name: "unconfirmed-partner",
+      team: "TPARTNER01",
+      email: "new@partner.example",
+      is_email_confirmed: false,
+    },
   ],
   oauth_apps: [
     {
@@ -111,6 +118,17 @@ describe("Slack Connect shared channels", () => {
       team_id: "TPARTNER01",
       profile: { email: "pat@partner.example" },
     });
+  });
+
+  it("marks humans' emails confirmed unless seeded otherwise, and bots' unconfirmed", async () => {
+    const { call } = createConnectApp();
+    const confirmed = async (user: string) =>
+      (await call("xoxb-home-bot", "users.info", { user })).user.is_email_confirmed;
+    expect(await confirmed("UPARTNER01")).toBe(true);
+    expect(await confirmed("UPARTNER02")).toBe(false);
+    expect(await confirmed("UHOMEBOT01")).toBe(false);
+    const listed = await call("xoxb-home-bot", "users.lookupByEmail", { email: "new@partner.example" });
+    expect(listed.user.is_email_confirmed).toBe(false);
   });
 
   it("only adds users from member teams to seeded channel members", async () => {

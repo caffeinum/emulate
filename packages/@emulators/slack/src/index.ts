@@ -72,6 +72,7 @@ export interface SlackSeedConfig {
     real_name?: string;
     email?: string;
     is_admin?: boolean;
+    is_email_confirmed?: boolean;
     profile?: Partial<SlackUserProfile>;
     presence?: SlackPresence;
   }>;
@@ -338,6 +339,7 @@ export function seedFromConfig(
         email: profile.email,
         is_admin: u.is_admin ?? false,
         is_bot: false,
+        ...(u.is_email_confirmed !== undefined ? { is_email_confirmed: u.is_email_confirmed } : {}),
         deleted: false,
         profile,
         presence: u.presence ?? "active",
