@@ -209,6 +209,7 @@ function formatUser(u: SlackUser, includeEmail = true) {
     real_name: u.real_name,
     is_admin: u.is_admin,
     is_bot: u.is_bot,
+    is_email_confirmed: u.is_email_confirmed ?? !u.is_bot,
     deleted: u.deleted,
     profile,
   };
