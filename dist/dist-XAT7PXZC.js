@@ -2623,6 +2623,7 @@ function formatUser(u, includeEmail = true) {
     real_name: u.real_name,
     is_admin: u.is_admin,
     is_bot: u.is_bot,
+    is_email_confirmed: u.is_email_confirmed ?? !u.is_bot,
     deleted: u.deleted,
     profile
   };
@@ -5681,6 +5682,7 @@ function seedFromConfig(store, _baseUrl, config, webhooks) {
         email: profile.email,
         is_admin: u.is_admin ?? false,
         is_bot: false,
+        ...u.is_email_confirmed !== void 0 ? { is_email_confirmed: u.is_email_confirmed } : {},
         deleted: false,
         profile,
         presence: u.presence ?? "active",
@@ -6060,4 +6062,4 @@ export {
  * Copyright (c) 2021 - present, Yusuke Wada and Hono contributors
  * MIT license: see THIRD_PARTY_NOTICES.md in the repository and npm packages.
  */
-//# sourceMappingURL=dist-XM57KHXI.js.map
+//# sourceMappingURL=dist-XAT7PXZC.js.map
