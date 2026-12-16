@@ -751,7 +751,7 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
   {
     family: "socket_mode",
     method: "apps.connections.open",
-    route: "POST /api/apps.connections.open",
+    route: ["GET /api/apps.connections.open", "POST /api/apps.connections.open"],
     status: "supported",
     testedBy: ["slack-socket-mode.test.ts"],
     notes:
@@ -769,7 +769,7 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
   {
     family: "emoji",
     method: "emoji.list",
-    route: "POST /api/emoji.list",
+    route: ["GET /api/emoji.list", "POST /api/emoji.list"],
     status: "supported",
     testedBy: ["slack-workspace.test.ts"],
     notes: "Returns the seeded emoji map; aliases are alias:name values.",
@@ -777,7 +777,14 @@ export const slackCoverageMatrix: SlackCoverageEntry[] = [
   {
     family: "emoji",
     method: "admin.emoji.*",
-    route: ["POST /api/admin.emoji.add", "POST /api/admin.emoji.addAlias", "POST /api/admin.emoji.remove"],
+    route: [
+      "GET /api/admin.emoji.add",
+      "POST /api/admin.emoji.add",
+      "GET /api/admin.emoji.addAlias",
+      "POST /api/admin.emoji.addAlias",
+      "GET /api/admin.emoji.remove",
+      "POST /api/admin.emoji.remove",
+    ],
     status: "partial",
     testedBy: ["slack-workspace.test.ts"],
     notes: "Adds, aliases, and removes custom emoji and dispatches emoji_changed. rename and list are not emulated.",

@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REGISTRY_PATH = "packages/emulate/src/registry.ts";
+// Services that run a Node server behind the emulator, which the browser playground's service worker cannot host.
+const NODE_ONLY_SERVICES = new Set(["telegram", "workos"]);
 
 function canonicalPath(target) {
   const absolute = path.resolve(target);
@@ -85,6 +87,7 @@ const serviceInPlayground = {
         for (const element of init.elements) {
           if (element?.type !== "Literal" || typeof element.value !== "string") continue;
           const name = element.value;
+          if (NODE_ONLY_SERVICES.has(name)) continue;
           const missing = [];
           if (!existsSync(path.join(repoRoot, `apps/web/lib/playground/services/${name}.ts`))) {
             missing.push(`apps/web/lib/playground/services/${name}.ts`);

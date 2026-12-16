@@ -146,7 +146,7 @@ export async function prepareProject(
         const tokens = toTokens(config);
         const runtime = createPreparedServiceServer(item, tokens);
         cleanups.push(async () => {
-          await runtime.close();
+          await item.loadedSvc.plugin.close?.(runtime.store);
           runtime.webhooks.clear();
           runtime.store.reset();
         });

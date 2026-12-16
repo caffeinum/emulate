@@ -105,10 +105,10 @@ export function socketModeRoutes({ app, store, webhooks }: RouteContext): () => 
   };
 
   const dispatch = webhooks.dispatch.bind(webhooks);
-  webhooks.dispatch = async (event, action, payload, owner, repo) => {
+  webhooks.dispatch = async (event, action, payload, owner, repo, ...rest) => {
     const envelope = payload as Record<string, unknown> | undefined;
     if (owner === "slack" && repo === undefined && envelope?.type === "event_callback") deliver(envelope);
-    return dispatch(event, action, payload, owner, repo);
+    return dispatch(event, action, payload, owner, repo, ...rest);
   };
 
   const appIdForToken = (c: Context) => {

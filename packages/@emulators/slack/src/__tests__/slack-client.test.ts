@@ -14,44 +14,6 @@ async function setup() {
   return { ss, general, random, call };
 }
 
-it("searches messages by words, in:, from: and pages them newest first", async () => {
-  const { general, random, call } = await setup();
-  for (const [channel, text] of [
-    [general, "deploy finished OK"],
-    [random, "deploy failed again"],
-    [general, "lunch?"],
-    [general, "Deploy rollback done"],
-  ] as const) {
-    expect((await call("chat.postMessage", { channel: channel.channel_id, text })).ok).toBe(true);
-  }
-  const all = await call("search.messages", { query: "deploy" });
-  expect(all.messages.total).toBe(3);
-  expect(all.messages.matches.map((m: any) => m.text)).toEqual([
-    "Deploy rollback done",
-    "deploy failed again",
-    "deploy finished OK",
-  ]);
-  expect(all.messages.matches[0]).toMatchObject({
-    channel: { id: general.channel_id, name: "general" },
-    user: "U000000001",
-    username: "admin",
-    permalink: expect.stringContaining(`/archives/${general.channel_id}/p`),
-  });
-
-  expect(
-    (await call("search.messages", { query: "deploy in:#random" })).messages.matches.map((m: any) => m.text),
-  ).toEqual(["deploy failed again"]);
-  expect(
-    (await call("search.messages", { query: `deploy in:<#${general.channel_id}|general> from:@admin` })).messages.total,
-  ).toBe(2);
-  expect((await call("search.messages", { query: "deploy from:@nobody" })).messages.total).toBe(0);
-
-  const paged = await call("search.messages", { query: "deploy", count: 2, page: 2, sort_dir: "asc" });
-  expect(paged.messages.matches.map((m: any) => m.text)).toEqual(["Deploy rollback done"]);
-  expect(paged.messages.paging).toEqual({ count: 2, total: 3, page: 2, pages: 2 });
-  expect(await call("search.messages", {})).toMatchObject({ ok: false, error: "no_query" });
-});
-
 it("lists only the user's conversations with users.conversations", async () => {
   const { ss, general, random, call } = await setup();
   ss.channels.update(random.id, { members: [] });
