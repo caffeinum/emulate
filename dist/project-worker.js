@@ -1,8 +1,8 @@
 import {
   prepareProject
-} from "./chunk-FCK4VN2V.js";
+} from "./chunk-OENUN3VY.js";
 import "./chunk-U6ISZSHV.js";
-import "./chunk-PZ5AY32C.js";
+import "./chunk-G3PMV62Z.js";
 
 // src/project-worker.ts
 var run;

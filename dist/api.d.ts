@@ -48,13 +48,14 @@ declare class HonoRequest<P extends string = string> {
 }
 declare class Context<E = unknown, P extends string = string> {
   private readonly notFoundHandler;
+  private readonly stripHeadBody;
   readonly req: HonoRequest<P>;
   private readonly vars;
   private readonly responseHeaders;
   private readonly headerOperations;
   private readonly appliedHeaders;
   private responseStatus;
-  constructor(request: Request, params: Record<string, string>, notFoundHandler: (c: Context<E>) => Response | Promise<Response>, strictJson?: boolean);
+  constructor(request: Request, params: Record<string, string>, notFoundHandler: (c: Context<E>) => Response | Promise<Response>, strictJson?: boolean, stripHeadBody?: boolean);
   get<K extends keyof VariablesOf<E> & string>(key: K): VariablesOf<E>[K] | undefined;
   set<K extends keyof VariablesOf<E> & string>(key: K, value: VariablesOf<E>[K]): void;
   header(name: string, value: string, options?: {
@@ -65,6 +66,11 @@ declare class Context<E = unknown, P extends string = string> {
   text(text: string, status?: ContentfulStatusCode, headers?: HeadersInit): Response;
   html(html: string, status?: ContentfulStatusCode, headers?: HeadersInit): Response;
   body(body: BodyInit | null, status?: ContentfulStatusCode, headers?: HeadersInit): Response;
+  /**
+   * Sends bytes a caller uploaded. Browsers may not sniff the type, and types that render as a page
+   * are sandboxed, so an uploaded file cannot run script in the origin that serves the emulator.
+   */
+  file(body: BodyInit, contentType: string, headers?: HeadersInit): Response;
   redirect(location: string, status?: ContentfulStatusCode): Response;
   notFound(): Response | Promise<Response>;
   finalize(response: Response): Response;
@@ -102,6 +108,56 @@ interface WebhookSubscription {
   secret?: string;
   owner: string;
   repo?: string;
+  /** The redirect policy this subscription uses, kept so a redelivery treats redirects the same way. */
+  redirect?: WebhookRedirectPolicy;
+  /**
+   * Restricts the addresses the subscription may reach. Without it the subscription keeps the plain fetch
+   * transport, so emulators that address receivers by name see no change.
+   */
+  egress?: WebhookEgressPolicy;
+}
+/** One address a subscription hostname resolved to before a connection opened. */
+interface WebhookResolvedAddress {
+  address: string;
+  family: number;
+}
+/** Resolves a subscription hostname to every address it answers with. */
+type WebhookAddressResolver = (hostname: string) => Promise<WebhookResolvedAddress[]>;
+/**
+ * Decides whether a subscription may connect to one resolved address. The dispatcher asks about every address
+ * the hostname answered with, so a name that also points at a blocked address never receives the payload.
+ */
+interface WebhookEgressPolicy {
+  /**
+   * The target URL is passed so a policy can match the exact origin (scheme, host, and port) rather than the
+   * hostname alone, which would let any scheme or port reach a host that was allowlisted for another one.
+   */
+  allowsAddress(url: URL, address: string): boolean;
+}
+interface WebhookTransportRequest {
+  url: URL;
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+  /** The validated address this attempt connects to, even when the hostname resolves elsewhere later. */
+  address: WebhookResolvedAddress;
+  signal: AbortSignal;
+}
+interface WebhookTransportResponse {
+  status: number;
+  ok: boolean;
+  /** Present when the receiver answered with a redirect the dispatcher may still follow. */
+  location?: string;
+}
+/** Sends one delivery attempt to the pinned address of a validated subscription. */
+type WebhookTransport = (request: WebhookTransportRequest) => Promise<WebhookTransportResponse>;
+interface WebhookDispatcherOptions {
+  signal?: AbortSignal;
+  neutral?: boolean;
+  /** Replaces DNS resolution for tests and for runtimes that supply their own resolver. */
+  resolver?: WebhookAddressResolver;
+  /** Replaces the HTTP client for tests and for runtimes that supply their own transport. */
+  transport?: WebhookTransport;
 }
 interface WebhookDelivery {
   id: number;
@@ -115,6 +171,8 @@ interface WebhookDelivery {
   success: boolean;
   redelivery_of?: number;
   redelivery_count?: number;
+  /** The policy the attempt used, recorded when redirects were not followed, so a redelivery keeps refusing them. */
+  redirect?: WebhookRedirectPolicy;
 }
 interface WebhookHeaderContext {
   event: string;
@@ -124,12 +182,30 @@ interface WebhookHeaderContext {
   deliveryId: number;
 }
 type WebhookHeaderFactory = (context: WebhookHeaderContext) => Record<string, string>;
+/**
+ * `redirect` decides how the delivery request treats a redirect. The default follows it, which suits receivers
+ * that move their own endpoint. A receiver that must never be bounced to an unvalidated destination (for example
+ * Slack app event subscriptions) passes `manual`, so the redirect is recorded as the delivery result instead.
+ * The policy is kept on the subscription and the delivery, so a redelivery refuses redirects just as the first
+ * attempt did.
+ */
+type WebhookRedirectPolicy = "follow" | "manual";
+interface WebhookDispatchOptions {
+  redirect?: WebhookRedirectPolicy;
+}
+/** One pinned callback delivery that does not need a registered subscription. */
+interface WebhookPinnedRequestOptions {
+  url: URL;
+  method?: string;
+  headers: Record<string, string>;
+  body?: string;
+  policy: WebhookEgressPolicy;
+  redirect?: WebhookRedirectPolicy;
+  timeoutMs?: number;
+}
 declare class WebhookDispatcher {
   private readonly options;
-  constructor(options?: {
-    signal?: AbortSignal;
-    neutral?: boolean;
-  });
+  constructor(options?: WebhookDispatcherOptions);
   private subscriptions;
   private deliveries;
   private subscriptionIdCounter;
@@ -142,12 +218,33 @@ declare class WebhookDispatcher {
   unregister(id: number): boolean;
   getSubscription(id: number): WebhookSubscription | undefined;
   getSubscriptions(owner?: string, repo?: string): WebhookSubscription[];
-  updateSubscription(id: number, data: Partial<Pick<WebhookSubscription, "url" | "events" | "active" | "secret">>): WebhookSubscription | undefined;
-  dispatch(event: string, action: string | undefined, payload: unknown, owner: string, repo?: string): Promise<void>;
+  updateSubscription(id: number, data: Partial<Pick<WebhookSubscription, "url" | "events" | "active" | "secret" | "egress">>): WebhookSubscription | undefined;
+  dispatch(event: string, action: string | undefined, payload: unknown, owner: string, repo?: string, options?: WebhookDispatchOptions): Promise<void>;
   redeliver(deliveryId: number, options?: {
     headers?: Record<string, string>;
   }): Promise<WebhookDelivery | undefined>;
   private deliver;
+  private deliverySignal;
+  private resolveAddresses;
+  /**
+   * Reports the first resolved address the policy refuses, so a caller can turn away a request URL before it is
+   * stored. An unresolvable or abandoned name is left to the delivery attempt, which refuses to connect without
+   * an address.
+   */
+  findBlockedAddress(url: URL, policy: WebhookEgressPolicy, signal?: AbortSignal): Promise<string | undefined>;
+  /**
+   * Delivers one request to an address the policy approves without registering a subscription. The hostname is
+   * resolved per attempt, every resolved address is checked, and the connection is pinned to an accepted address.
+   */
+  sendPinned(options: WebhookPinnedRequestOptions): Promise<WebhookTransportResponse>;
+  private deliverFetched;
+  /**
+   * Every attempt resolves the hostname again and checks every resolved address before the connection opens, then
+   * connects to one of those accepted addresses, trying the next one when a connection fails. Redirects are
+   * followed here rather than inside the transport, so a followed hop is validated the same way, and a redelivery
+   * repeats the whole check.
+   */
+  private deliverPinned;
   getDeliveries(hookId?: number): WebhookDelivery[];
   clear(): void;
 }
@@ -242,7 +339,7 @@ export declare function defineConfig<Definitions extends Record<string, Emulator
   prepare?: string;
   cleanup?: string;
 }): typeof config;
-declare const SERVICE_NAME_LIST: readonly ["vercel", "github", "google", "slack", "apple", "microsoft", "okta", "aws", "resend", "stripe", "mongoatlas", "clerk", "linear", "twilio", "ai", "telegram", "workos"];
+declare const SERVICE_NAME_LIST: readonly ["vercel", "github", "google", "slack", "apple", "microsoft", "okta", "aws", "resend", "stripe", "mongoatlas", "clerk", "linear", "twilio", "ai", "expo", "webauthn", "shopify", "telegram", "workos"];
 type ServiceName = (typeof SERVICE_NAME_LIST)[number];
 export interface SeedConfig {
   tokens?: Record<string, {

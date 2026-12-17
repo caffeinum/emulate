@@ -9,6 +9,8 @@
 
 Local drop-in replacement services for CI and no-network sandboxes. Fully stateful, production-fidelity API emulation. Not mocks.
 
+Try every emulator in your browser at [emulate.dev/playground](https://emulate.dev/playground), with nothing to install.
+
 > **This fork (caffeinum/emulate)** ships its installable build on the orphan `dist` branch, which a normal clone does not fetch. Install a build by its dist commit, `bun add github:caffeinum/emulate#<dist-sha>`, and list builds with `git ls-remote https://github.com/caffeinum/emulate dist`. Each dist commit names its source as `source: main@<sha>`.
 
 ## Quick Start
@@ -34,8 +36,11 @@ All services listen on IPv4 loopback (`127.0.0.1`) by default. No config file ne
 - **Linear** on `http://localhost:4012`
 - **Twilio** on `http://localhost:4013`
 - **AI** on `http://localhost:4014`
-- **Telegram** on `http://localhost:4015`
-- **WorkOS** on `http://localhost:4016`
+- **Expo** on `http://localhost:4015`
+- **WebAuthn** on `http://localhost:4016`
+- **Shopify** on `http://localhost:4017`
+- **Telegram** on `http://localhost:4018`
+- **WorkOS** on `http://localhost:4019`
 
 Stripe webhooks configured with a secret include a `Stripe-Signature` header signed over the timestamp and raw request body.
 
@@ -43,7 +48,18 @@ Slack event callbacks use `X-Slack-Request-Timestamp` and `X-Slack-Signature` wh
 
 Resend `POST /emails` and `POST /emails/batch` support 24-hour `Idempotency-Key` replay, returning the original email IDs without duplicate emails or webhooks. Optional `resend.allowlist` restrictions let tests reject recipients while `resend.send_attempts` records accepted and rejected sends.
 
-The AI service answers OpenAI Responses, Chat Completions, and Anthropic Messages requests with deterministic, rule-driven replies, so apps using the `openai` SDK, the Anthropic SDK, the Vercel AI SDK, or an OpenAI-compatible gateway can be tested offline without keys. It covers text, streaming, structured output, tool loops, reasoning, refusals, stored responses, errors, disconnects, and stalls.
+The AI service answers OpenAI Responses, Chat Completions, Anthropic Messages, and Gemini generateContent requests with deterministic, rule-driven replies. Apps using the `openai` SDK, the Anthropic SDK, `@google/genai`, the Vercel AI SDK, or an OpenAI-compatible gateway can be tested offline without keys. It covers:
+
+- Text, streaming, structured output, tool loops, reasoning, refusals, stored responses, errors, disconnects, and stalls
+- Portable tool scripts: a `run` step calls the shell tool each client declares, and `onResult` replies branch on the tool result
+- Built-in answers for the session title and permission requests a harness makes for itself, with seeded overrides
+- Images: OpenAI and xAI generations and edits as real files, scripted by `task: image` rules
+- Audio: OpenAI speech, transcription, and Chat Completions audio, plus ElevenLabs speech and transcription, as real audio files and timed transcripts
+- Video: OpenAI, xAI, and Veo (Gemini API and Vertex AI) jobs, driven by an explicit poll-driven state machine that serves real H.264 MP4s
+- Decisions: OpenAI, Gemini, TypeSafe Jev, OpenRouter, and Perplexity models answering typed questions with deterministic probabilities
+- The Vercel AI Gateway provider for every modality, and Chat Completions image output (`message.images`) as AI Gateway and OpenRouter return it
+
+The WebAuthn service is a standalone reference relying party for passkey registration and sign-in. It stores passkeys in memory, verifies real ES256 and RS256 assertions, and leaves sessions and tokens to your app. `@emulators/webauthn` also exports a virtual authenticator, so tests drive the full flow without a browser or hardware key.
 
 ## Custom emulators
 
@@ -60,29 +76,29 @@ npx emulate start --watch
 The scaffold implements reservations, stock changes, cancellation, and out-of-stock errors. It creates a runnable Node test and adds the service to a discovered YAML, JSON, TypeScript, or JavaScript config. For an unusual executable config, it prints the import and service entry to add manually. `init` prints the test command and directs you to the service URL and Inspector link printed by `start`; the port depends on the config. Watch mode retries when a missing local import is created, including outside the config directory. Use the inspector to view requests and state or reset to the initial seed. Structured inspection redacts token and secret fields such as `access_token`, `refresh_token`, and `client_secret`.
 
 ```typescript
-import { defineEmulator, createEmulator } from "emulate";
+import { defineEmulator, createEmulator } from 'emulate'
 
 const acme = defineEmulator({
-  name: "acme",
+  name: 'acme',
   state: () => ({ anvils: 100 }),
   setup({ app, state }) {
-    app.get("/inventory", (c) => c.json(state));
-    app.post("/orders", (c) => {
-      if (!state.anvils) return c.json({ error: "sold_out" }, 409);
-      state.anvils -= 1;
-      return c.json({ shipped: "anvil", to: "coyote" }, 201);
-    });
+    app.get('/inventory', (c) => c.json(state))
+    app.post('/orders', (c) => {
+      if (!state.anvils) return c.json({ error: 'sold_out' }, 409)
+      state.anvils -= 1
+      return c.json({ shipped: 'anvil', to: 'coyote' }, 201)
+    })
   },
-});
+})
 
-const api = await createEmulator({ service: acme, listen: false });
+const api = await createEmulator({ service: acme, listen: false })
 try {
-  await api.request("/orders", { method: "POST" });
-  const checkpoint = api.snapshot();
-  await api.reset();
-  await api.restore(checkpoint);
+  await api.request('/orders', { method: 'POST' })
+  const checkpoint = api.snapshot()
+  await api.reset()
+  await api.restore(checkpoint)
 } finally {
-  await api.close();
+  await api.close()
 }
 ```
 
@@ -127,21 +143,21 @@ npx emulate list
 
 ### Options
 
-| Flag                       | Default     | Description                                                                   |
-| -------------------------- | ----------- | ----------------------------------------------------------------------------- |
-| `-p, --port`               | `4000`      | Base port (auto-increments per service)                                       |
-| `--host`                   | `127.0.0.1` | Listening address; use `0.0.0.0` to allow network access                      |
-| `-s, --service`            | all         | Comma-separated services to enable                                            |
-| `--seed`                   | auto-detect | Path to seed config (YAML or JSON)                                            |
-| `--base-url`               | none        | Override advertised base URL (supports `{service}` template)                  |
-| `--portless`               | off         | Serve over HTTPS via portless (auto-registers aliases)                        |
-| `--generated-secrets-file` | none        | Generate omitted service secrets and write them to a new owner-only JSON file |
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-p, --port` | `4000` | Base port (auto-increments per service) |
+| `--host` | `127.0.0.1` | Listening address; use `0.0.0.0` to allow network access |
+| `-s, --service` | all | Comma-separated services to enable |
+| `--seed` | auto-detect | Path to seed config (YAML or JSON) |
+| `--base-url` | none | Override advertised base URL (supports `{service}` template) |
+| `--portless` | off | Serve over HTTPS via portless (auto-registers aliases) |
+| `--generated-secrets-file` | none | Generate omitted service secrets and write them to a new owner-only JSON file |
 
 The port can also be set via `EMULATE_PORT` or `PORT` environment variables.
 
 For access from a container or another machine, use `npx emulate start --host 0.0.0.0`. Set `--base-url` to a URL reachable by those clients when using OAuth redirects or other advertised URLs.
 
-To control a local emulator from an MCP client, run `npx emulate mcp`. Results remove terminal escapes and redact URL credentials and sensitive query values while preserving clean URLs. See the [MCP server guide](https://emulate.dev/docs/mcp) for client setup and tool behavior.
+To control a local emulator from an MCP client, run `npx emulate mcp`. The server supports protocol `2026-07-28` and legacy versions, runs `list` calls alongside a pending start, queues other commands, and answers `notifications/cancelled`. Results remove terminal escapes and redact URL credentials and sensitive query values while preserving clean URLs. See the [MCP server guide](https://emulate.dev/docs/mcp) for client setup and tool behavior.
 
 ## Request log and strict tokens
 
@@ -232,41 +248,39 @@ npm install emulate
 Each call to `createEmulator` starts a single service:
 
 ```typescript
-import { createEmulator } from "emulate";
+import { createEmulator } from 'emulate'
 
-const github = await createEmulator({ service: "github", port: 4001 });
-const vercel = await createEmulator({ service: "vercel", port: 4002 });
+const github = await createEmulator({ service: 'github', port: 4001 })
+const vercel = await createEmulator({ service: 'vercel', port: 4002 })
 
-github.url; // 'http://localhost:4001'
-vercel.url; // 'http://localhost:4002'
+github.url   // 'http://localhost:4001'
+vercel.url   // 'http://localhost:4002'
 
-await github.close();
-await vercel.close();
+await github.close()
+await vercel.close()
 ```
 
 When a GitHub App omits `private_key`, `createEmulator` generates an RSA-2048 PKCS#1 key for that emulator instance:
 
 ```typescript
 const github = await createEmulator({
-  service: "github",
+  service: 'github',
   seed: {
     github: {
-      users: [{ login: "octocat" }],
-      apps: [
-        {
-          app_id: 12345,
-          slug: "my-github-app",
-          name: "My GitHub App",
-          installations: [{ installation_id: 100, account: "octocat" }],
-        },
-      ],
+      users: [{ login: 'octocat' }],
+      apps: [{
+        app_id: 12345,
+        slug: 'my-github-app',
+        name: 'My GitHub App',
+        installations: [{ installation_id: 100, account: 'octocat' }],
+      }],
     },
   },
-});
+})
 
 const privateKey = github.generatedSecrets.find(
-  (secret) => secret.kind === "github.app_private_key" && secret.id === "12345",
-)?.value;
+  secret => secret.kind === 'github.app_private_key' && secret.id === '12345',
+)?.value
 ```
 
 Generated keys remain stable across `reset()` calls and appear only in `generatedSecrets`. Explicitly configured keys are never returned there. A new `createEmulator` call generates a new key.
@@ -284,47 +298,44 @@ The destination must not exist. emulate removes inherited ACLs, verifies effecti
 
 ```typescript
 // vitest.setup.ts
-import { createEmulator, type Emulator } from "emulate";
+import { createEmulator, type Emulator } from 'emulate'
 
-let github: Emulator;
-let vercel: Emulator;
+let github: Emulator
+let vercel: Emulator
 
 beforeAll(async () => {
-  [github, vercel] = await Promise.all([
-    createEmulator({ service: "github", port: 4001 }),
-    createEmulator({ service: "vercel", port: 4002 }),
-  ]);
-  process.env.GITHUB_EMULATOR_URL = github.url;
-  process.env.VERCEL_EMULATOR_URL = vercel.url;
-});
+  ;[github, vercel] = await Promise.all([
+    createEmulator({ service: 'github', port: 4001 }),
+    createEmulator({ service: 'vercel', port: 4002 }),
+  ])
+  process.env.GITHUB_EMULATOR_URL = github.url
+  process.env.VERCEL_EMULATOR_URL = vercel.url
+})
 
-afterEach(() => {
-  github.reset();
-  vercel.reset();
-});
-afterAll(() => Promise.all([github.close(), vercel.close()]));
+afterEach(() => { github.reset(); vercel.reset() })
+afterAll(() => Promise.all([github.close(), vercel.close()]))
 ```
 
 ### Options
 
-| Option     | Default      | Description                                                                                                                                                                                                                                                                                       |
-| ---------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `service`  | _(required)_ | Service name: `'vercel'`, `'github'`, `'google'`, `'slack'`, `'apple'`, `'microsoft'`, `'okta'`, `'aws'`, `'resend'`, `'stripe'`, `'mongoatlas'`, `'clerk'`, `'linear'`, `'twilio'`, or `'ai'`                                                                                                            |
-| `port`     | `4000`       | Port for the HTTP server                                                                                                                                                                                                                                                                          |
-| `hostname` | `127.0.0.1`  | Listening address for built-in and custom emulators                                                                                                                                                                                                                                               |
-| `seed`     | none         | Inline seed data (same shape as YAML config)                                                                                                                                                                                                                                                      |
-| `baseUrl`  | none         | Override advertised base URL. Per-service `baseUrl` in seed config takes highest priority, then this option, then `EMULATE_BASE_URL` env var (supports `{service}`), then `PORTLESS_URL` (supports `{service}`, automatically set by the `portless` CLI wrapper), then `http://<listening host>:<port>`, with `localhost` for loopback and wildcard hosts. |
+| Option | Default | Description |
+|--------|---------|-------------|
+| `service` | *(required)* | Service name: `'vercel'`, `'github'`, `'google'`, `'slack'`, `'apple'`, `'microsoft'`, `'okta'`, `'aws'`, `'resend'`, `'stripe'`, `'mongoatlas'`, `'clerk'`, `'linear'`, `'twilio'`, `'ai'`, or `'webauthn'` |
+| `port` | `4000` | Port for the HTTP server |
+| `hostname` | `127.0.0.1` | Listening address for built-in and custom emulators |
+| `seed` | none | Inline seed data (same shape as YAML config) |
+| `baseUrl` | none | Override advertised base URL. Per-service `baseUrl` in seed config takes highest priority, then this option, then `EMULATE_BASE_URL` env var (supports `{service}`), then `PORTLESS_URL` (supports `{service}`, automatically set by the `portless` CLI wrapper), then `http://<listening host>:<port>`, with `localhost` for loopback and wildcard hosts. |
 
 Use `hostname: '0.0.0.0'` to allow connections from containers or other machines, and `baseUrl` to advertise a URL reachable by those clients.
 
 ### Instance methods
 
-| Method             | Description                                          |
-| ------------------ | ---------------------------------------------------- |
-| `url`              | Base URL of the running server                       |
+| Method | Description |
+|--------|-------------|
+| `url` | Base URL of the running server |
 | `generatedSecrets` | Readonly secrets generated while preparing seed data |
-| `reset()`          | Wipe the store and replay seed data                  |
-| `close()`          | Shut down the HTTP server, returns a Promise         |
+| `reset()` | Wipe the store and replay seed data |
+| `close()` | Shut down the HTTP server, returns a Promise |
 
 ## Configuration
 
@@ -434,6 +445,12 @@ slack:
       topic: Random stuff
   bots:
     - name: my-bot
+  usergroups:
+    - name: Design
+      handle: design
+      description: Product designers
+      users: [developer]
+      channels: [general]
   oauth_apps:
     - client_id: "12345.67890"
       client_secret: example_client_secret
@@ -471,6 +488,8 @@ slack:
         - reactions:read
         - reactions:write
         - team:read
+        - usergroups:read
+        - usergroups:write
       user_scopes: [users:read, users.profile:read]
       bot_name: my-bot
   tokens:
@@ -506,6 +525,8 @@ slack:
         - reactions:read
         - reactions:write
         - team:read
+        - usergroups:read
+        - usergroups:write
   strict_scopes: false
 
 linear:
@@ -736,6 +757,9 @@ ai:
         message: Injected rate limit. Retry this request.
         headers:
           retry-after: "1"
+
+webauthn:
+  rp_id: localhost
 ```
 
 GitHub organization `members` are optional. Each entry references a seeded user by `login`; `role` defaults to `member`, while `admin` creates an organization administrator. Unknown users are ignored. Seeded memberships use the synthetic `members` team and grant private organization repository access.
@@ -804,7 +828,6 @@ Installation access tokens act as the configured GitHub App bot for repository w
 Inspect secret-free metadata for minted installation tokens at `GET /_emulate/installation-tokens`.
 
 **App webhook delivery**: When events occur on repos where a GitHub App is installed, the emulator mirrors real GitHub behavior:
-
 - All webhook payloads (including repo and org hooks) include an `installation` field with `{ id, node_id }`.
 - If the app has a `webhook_url`, the emulator delivers the event there with the `installation` field and (if configured) an `X-Hub-Signature-256` header signed with `webhook_secret`.
 
@@ -880,7 +903,6 @@ microsoft:
 Every endpoint below is fully stateful with Vercel-style JSON responses and cursor-based pagination.
 
 ### User & Teams
-
 - `GET /v2/user` - authenticated user
 - `PATCH /v2/user` - update user
 - `GET /v2/teams` - list teams (cursor paginated)
@@ -891,7 +913,6 @@ Every endpoint below is fully stateful with Vercel-style JSON responses and curs
 - `POST /v2/teams/:teamId/members` - add member
 
 ### Projects
-
 - `POST /v11/projects` - create project (with optional env vars and git integration)
 - `GET /v10/projects` - list projects (search, cursor pagination)
 - `GET /v9/projects/:idOrName` - get project (includes env vars)
@@ -901,7 +922,6 @@ Every endpoint below is fully stateful with Vercel-style JSON responses and curs
 - `PATCH /v1/projects/:idOrName/protection-bypass` - manage bypass secrets
 
 ### Deployments
-
 - `POST /v13/deployments` - create deployment (auto-transitions to READY)
 - `GET /v13/deployments/:idOrUrl` - get deployment (by ID or URL)
 - `GET /v6/deployments` - list deployments (filter by project, target, state)
@@ -914,7 +934,6 @@ Every endpoint below is fully stateful with Vercel-style JSON responses and curs
 - `POST /v2/files` - upload file (by SHA digest)
 
 ### Domains
-
 - `POST /v10/projects/:idOrName/domains` - add domain (with verification challenge)
 - `GET /v9/projects/:idOrName/domains` - list domains
 - `GET /v9/projects/:idOrName/domains/:domain` - get domain
@@ -923,7 +942,6 @@ Every endpoint below is fully stateful with Vercel-style JSON responses and curs
 - `POST /v9/projects/:idOrName/domains/:domain/verify` - verify domain
 
 ### Environment Variables
-
 - `GET /v10/projects/:idOrName/env` - list env vars (with decrypt option)
 - `POST /v10/projects/:idOrName/env` - create env vars (single, batch, upsert)
 - `GET /v10/projects/:idOrName/env/:id` - get env var
@@ -931,7 +949,6 @@ Every endpoint below is fully stateful with Vercel-style JSON responses and curs
 - `DELETE /v9/projects/:idOrName/env/:id` - delete env var
 
 ### Blob
-
 Implements the Vercel Blob API used by the `@vercel/blob` SDK (`put`, `head`, `list`, `del`).
 
 - `PUT /api/blob?pathname=<path>` - upload a blob (honors `x-add-random-suffix`, `x-allow-overwrite`, `x-content-type`, `x-cache-control-max-age`, `x-if-match` headers)
@@ -963,7 +980,6 @@ Any token of the form `vercel_blob_rw_<storeId>_<secret>` is accepted; the store
 Every endpoint below is fully stateful. Creates, updates, and deletes persist in memory and affect related entities.
 
 ### Users
-
 - `GET /user` - authenticated user
 - `PATCH /user` - update profile
 - `GET /users/:username` - get user
@@ -974,9 +990,9 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - `GET /users/:username/following` - list following
 
 ### Repositories
-
 - `GET /repos/:owner/:repo` - get repo
 - `GET /repositories/:id` - get repo by numeric ID
+- `GET /user/repos` - repos the authenticated user owns, collaborates on, or sees through an organization membership
 - `POST /user/repos` - create user repo
 - `POST /orgs/:org/repos` - create org repo
 - `PATCH /repos/:owner/:repo` - update repo
@@ -992,7 +1008,6 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - `GET /repos/:owner/:repo/tags` - list tags
 
 ### Contents & Commit History
-
 - `GET /repos/:owner/:repo/readme` - get the repository README
 - `GET /repos/:owner/:repo/contents/:path` - get a file or list a directory at a ref
 - Send `Accept: application/vnd.github.raw` or `application/vnd.github.raw+json` to file Contents and README requests to receive raw bytes; directory and submodule responses remain JSON
@@ -1003,8 +1018,7 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - `GET /repos/:owner/:repo/compare/:base...:head` - compare two refs
 
 ### Issues
-
-- `GET /repos/:owner/:repo/issues` - list (filter by state, labels, assignee, milestone, creator, since)
+- `GET /repos/:owner/:repo/issues` - list issues and pull requests (filter by state, labels, assignee, milestone, creator, since); a pull request carries `pull_request`
 - `POST /repos/:owner/:repo/issues` - create
 - `GET /repos/:owner/:repo/issues/:number` - get
 - `PATCH /repos/:owner/:repo/issues/:number` - update (state transitions, events)
@@ -1014,7 +1028,6 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - `POST/DELETE /repos/:owner/:repo/issues/:number/assignees` - manage assignees
 
 ### Pull Requests
-
 - `GET /repos/:owner/:repo/pulls` - list (filter by state, head, base)
 - `POST /repos/:owner/:repo/pulls` - create
 - `GET /repos/:owner/:repo/pulls/:number` - get
@@ -1026,14 +1039,12 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - `PUT /repos/:owner/:repo/pulls/:number/update-branch` - update branch
 
 ### Comments
-
 - Issue comments: full CRUD on `/repos/:owner/:repo/issues/:number/comments`
 - Review comments: full CRUD on `/repos/:owner/:repo/pulls/:number/comments`
 - Commit comments: full CRUD on `/repos/:owner/:repo/commits/:sha/comments`
 - Repo-wide listings for each type
 
 ### Reviews
-
 - `GET /repos/:owner/:repo/pulls/:number/reviews` - list
 - `POST /repos/:owner/:repo/pulls/:number/reviews` - create (with inline comments)
 - `GET/PUT /repos/:owner/:repo/pulls/:number/reviews/:id` - get/update
@@ -1041,12 +1052,10 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - `PUT /repos/:owner/:repo/pulls/:number/reviews/:id/dismissals` - dismiss
 
 ### Labels & Milestones
-
 - Labels: full CRUD, add/remove from issues, replace all
 - Milestones: full CRUD, state transitions, issue counts
 
 ### Branches & Git Data
-
 - Branches: list, get, protection CRUD (status checks, PR reviews, enforce admins)
 - Refs: get, match, create, update, delete
 - Commits: get, create
@@ -1055,25 +1064,21 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - Tags: get, create
 
 ### Organizations & Teams
-
 - Orgs: get, update, list
 - Org members: list, check, remove, get/set membership
 - Teams: full CRUD, members, repos
 
 ### Releases
-
 - Releases: full CRUD, latest, by tag
 - Release assets: full CRUD, upload
 - Generate release notes
 
 ### Webhooks
-
 - Repo webhooks: full CRUD, ping, test, deliveries
 - Org webhooks: full CRUD, ping
 - Real HTTP delivery to registered URLs on all state changes
 
 ### Search
-
 - `GET /search/repositories` - full query syntax (user, org, language, topic, stars, forks, etc.)
 - `GET /search/issues` - issues + PRs (repo, is, author, label, milestone, state, etc.)
 - `GET /search/users` - users + orgs
@@ -1083,7 +1088,6 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - `GET /search/labels` - label search
 
 ### Actions
-
 - Workflows: list, get, enable/disable, dispatch
 - Workflow runs: list, get, cancel, rerun, delete, logs
 - Jobs: list, get, logs
@@ -1091,7 +1095,6 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - Secrets: repo + org CRUD
 
 ### Checks
-
 - Check runs: create, update, get, annotations, rerequest, list by ref/suite. Ref based lookups accept branch and tag refs containing slashes.
 - Check suites: create, get, preferences, rerequest, list by ref. Ref based lookups accept branch and tag refs containing slashes.
 - Automatic suite status rollup from check run results
@@ -1101,7 +1104,6 @@ Check-run lists by ref and suite support `page` and `per_page` (default 30, maxi
 Checks created with installation tokens include their GitHub App in API responses and webhooks. Suites are separated by App and commit, and `filter=latest` keeps the newest run for each App and check name. User-token checks return `app: null`; request-body `app_id` cannot set or change attribution.
 
 ### Misc
-
 - `GET /rate_limit` - rate limit status
 - `GET /meta` - server metadata
 - `GET /octocat` - ASCII art
@@ -1116,6 +1118,12 @@ OAuth 2.0, OpenID Connect, and mutable Google Workspace-style surfaces for local
 Google ID tokens are RS256-signed JWTs. The discovery document advertises RS256, and `/oauth2/v3/certs` returns the matching RSA public key used to verify issued tokens.
 
 Google authentication is permissive by default for local bearer-token workflows. Set `google.strict_scopes: true` in seed config to require emulator-issued, unexpired access tokens on Gmail, Calendar, Drive, and userinfo routes. Invalid credentials return `401 UNAUTHENTICATED`; missing method scopes return `403` with `insufficientPermissions`. Strict mode distinguishes read, write, send, settings, and metadata scopes, and userinfo includes only granted identity claims. Revoking an access or refresh token invalidates the linked access and refresh credentials. Discovery, signing keys, and the sign-in page remain public. This mode checks method scopes; resource-specific grants such as `drive.file` and Gmail add-on scopes are not modeled.
+
+Calendar events support single-event reads, partial `PATCH` updates, and full `PUT` replacements. A field omitted from `PATCH` keeps its value, while `PUT` replaces the whole event and requires `start` and `end`. Creation accepts a client event ID of 5 to 1024 base32hex characters, a duplicate ID in the same calendar returns 409, and event writes advance `updated` and `etag`. Gzip request bodies up to 2 MiB are decoded, and `POST` with `X-HTTP-Method-Override: PATCH` updates an event. Recurring event writes return 400.
+
+Event lists return `updated` and a final-page `nextSyncToken`. Send `syncToken` to receive only the events that changed since then, including a minimal `{ id, status: "cancelled" }` record for each deleted event. A sync token belongs to one user and calendar, so replaying it anywhere else returns 410 `fullSyncRequired`. Tokens cannot be combined with `iCalUID`, `orderBy`, `privateExtendedProperty`, `q`, `sharedExtendedProperty`, `timeMin`, `timeMax`, `updatedMin`, or `showDeleted=false`, which return 400. The change log keeps at most 1,000 entries and 32 MiB per calendar; a change that no longer fits expires older tokens with 410 so clients fall back to a full sync. Reset expires every token.
+
+Calendar watch channels push changes to a local callback. `POST /calendar/v3/calendars/:calendarId/events/watch` accepts a channel `id` of up to 64 characters, `type` `web_hook` or `webhook`, an `address`, an optional `token` of up to 256 characters, and an optional `expiration` in milliseconds or `params.ttl` in seconds, capped at seven days. Registration returns an `api#channel` and sends one `sync` notification; every committed create, update, or delete then sends an `exists` notification with `X-Goog-Channel-ID`, `X-Goog-Message-Number`, `X-Goog-Resource-ID`, `X-Goog-Resource-State`, `X-Goog-Resource-URI`, and the expiration or token headers when set. Callback addresses must be absolute URLs without embedded credentials. Remote callbacks require HTTPS, and loopback, private, carrier-grade NAT, link-local, unique-local, and metadata addresses are refused by default. To reach a local or private receiver, list its exact `scheme://host:port` origin in `google.calendar_watch_allowed_origins`; the emulator re-checks that allowlist on every delivery, so removing an origin stops later notifications. Delivery waits for the receiver with a five second timeout and no retries, and a failure is recorded without undoing the write. `POST /calendar/v3/channels/stop` requires the matching `id` and `resourceId` and ends delivery.
 
 - `GET /o/oauth2/v2/auth` - authorization endpoint
 - `POST /oauth2/token` - token exchange
@@ -1139,20 +1147,22 @@ Google authentication is permissive by default for local bearer-token workflows.
 - `GET /gmail/v1/users/:userId/settings/filters`, `POST /gmail/v1/users/:userId/settings/filters`, `DELETE /gmail/v1/users/:userId/settings/filters/:id`
 - `GET /gmail/v1/users/:userId/settings/forwardingAddresses`, `GET /gmail/v1/users/:userId/settings/sendAs`
 - `GET /discovery/v1/apis/calendar/v3/rest` — public Calendar v3 REST discovery document
-- `GET /calendar/v3/users/:userId/calendarList`, `GET /calendar/v3/calendars/:calendarId/events`, `POST /calendar/v3/calendars/:calendarId/events`, `DELETE /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/freeBusy`
+- `GET /calendar/v3/users/:userId/calendarList`, `GET /calendar/v3/calendars/:calendarId/events`, `GET /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/calendars/:calendarId/events`, `PATCH /calendar/v3/calendars/:calendarId/events/:eventId`, `PUT /calendar/v3/calendars/:calendarId/events/:eventId`, `DELETE /calendar/v3/calendars/:calendarId/events/:eventId`, `POST /calendar/v3/calendars/:calendarId/events/watch`, `POST /calendar/v3/channels/stop`, `POST /calendar/v3/freeBusy`
 - `GET /drive/v3/files`, `GET /drive/v3/files/:fileId`, `POST /drive/v3/files`, `PATCH /drive/v3/files/:fileId`, `PUT /drive/v3/files/:fileId`, `POST /upload/drive/v3/files`
 
 ## Slack API
 
 Fully stateful Slack Web API emulation with channels, messages, threads, reactions, user profiles, presence, modern file uploads, pins, bookmarks, views, OAuth v2, and incoming webhooks. Chat writes preserve common rich message fields such as `blocks`, `attachments`, `metadata`, formatting flags, unfurl flags, and client message ids. Conversation writes update archive state, names, topics, purposes, membership, DMs, MPIMs, and read cursors. User writes update profile fields, status, custom fields, and deterministic active or away presence. File writes support the current external upload flow with local upload URLs, file share messages, reads, lists, downloads, and deletes. Pin and bookmark writes support channel message pins and link bookmarks. View writes support App Home publishing and modal stacks. Seeded OAuth apps and OAuth installs create bot users and installation records. OAuth exchanges and explicit token seeds create scoped token records. Supported write state changes dispatch Slack `event_callback` payloads to configured webhook URLs.
 
-Client methods include `users.conversations`, unread counts in `conversations.info`, and `search.messages` with `in:`/`from:` modifiers. Slack Connect is emulated: seed extra workspaces with `slack.teams`, users with `team`, and shared channels with `shared_with`; shared channel events go to the host workspace with the author team in `event.team` and `event.user_team`. Register Events API request URLs with `slack.event_subscriptions` (`url`, optional `events` filter, optional `app_id`). Subscriptions receive one envelope per installation, each with that app's `api_app_id` and `authorizations`. Set `app_id` on an entry to deliver only that app's envelopes to its URL. Set `slack.signing_secret` in seed config to sign every outbound event subscription callback. The emulator sends `X-Slack-Request-Timestamp` and `X-Slack-Signature`, where the signature is `v0=<HMAC-SHA256(secret, "v0:<timestamp>:<raw-body>")>`. Configure the receiver with the same secret and verify the unparsed request body. Without a secret, callbacks are unsigned.
+`conversations.info` reports `unread_count` and `unread_count_display` after the member's `last_read`. Slack Connect is emulated: seed extra workspaces with `slack.teams`, users with `team`, and shared channels with `shared_with`; shared channel events go to the host workspace with the author team in `event.team` and `event.user_team`. Register Events API request URLs with `slack.event_subscriptions` (`url`, optional `events` filter, optional `app_id`). Subscriptions receive one envelope per installation, each with that app's `api_app_id` and `authorizations`. Set `app_id` on an entry to deliver only that app's envelopes to its URL. Set `slack.signing_secret` in seed config to sign every outbound event subscription callback. The emulator sends `X-Slack-Request-Timestamp` and `X-Slack-Signature`, where the signature is `v0=<HMAC-SHA256(secret, "v0:<timestamp>:<raw-body>")>`. Configure the receiver with the same secret and verify the unparsed request body. Without a secret, callbacks are unsigned.
 
 Slack message text is limited to 40,000 Unicode characters across chat writes, incoming webhooks, and file upload initial comments. Longer text is truncated at a Unicode code point boundary before it is stored or dispatched. Successful Web API responses include `warning: "message_truncated"` and `response_metadata` with the matching warning and explanatory message. Rich fields such as `blocks` and `attachments` are preserved unchanged.
 
 `chat.postMessage`, `chat.postEphemeral`, `chat.update`, and `chat.scheduleMessage` accept `markdown_text` in place of `text`. The emulator stores the Markdown source as the message `text` and adds no blocks, since Slack doesn't document how it reads such a message back. Sending `markdown_text` with a non-empty `text` or with `blocks` returns `markdown_text_conflict`, and an empty `markdown_text` counts as no text. Slack's 12,000-character limit for `markdown_text` is not enforced.
 
-### Socket Mode, emoji, usergroups, bot profiles
+`conversations.history` and `conversations.replies` accept `oldest` and `latest` Slack timestamps. A message with either bound timestamp is excluded unless `inclusive` is set, a bound of `0` or an empty string means no bound, and a malformed bound returns `invalid_ts_oldest` or `invalid_ts_latest`. `conversations.replies` applies the bounds to replies and always returns the parent message.
+
+### Socket Mode, emoji, bot profiles
 
 ```yaml
 slack:
@@ -1171,20 +1181,18 @@ slack:
     - { token: xapp-1-relay, type: app, app_id: A0RELAY }
     - { token: xoxb-relay, type: bot, user: U0RELAYBOT, bot_id: B0RELAY }
   emoji: { party: https://example.com/party.gif, tada: "alias:party" }
-  usergroups:
-    - { id: S0ENG, handle: eng, name: Engineering, users: [admin] }
   edit_window_minutes: 15
 ```
 
 - Socket Mode: `apps.connections.open` with an `xapp-` token returns a one-time `ws://127.0.0.1:<port>/link/?ticket=...` url. The socket sends `hello`, then every event the emulator dispatches as an `events_api` envelope (one connection per app gets each envelope) and expects `{"envelope_id"}` acks. `GET /_slack/socket_mode` lists connections and unacked envelopes; `POST /_slack/socket_mode/disconnect` with an optional `reason` (`refresh_requested` by default, `warning`, `link_disabled`) and `app_id` sends a `disconnect` frame, closing the socket unless the reason is `warning`. Works with `@slack/socket-mode` and Bolt.
 - `emoji.list` returns the seeded `emoji` map. `admin.emoji.add`, `admin.emoji.addAlias`, and `admin.emoji.remove` change it and dispatch `emoji_changed`.
-- `usergroups.list` (`include_users`, `include_count`, `include_disabled`) and `usergroups.users.list` read the seeded `usergroups`.
 - Messages and file shares posted with a bot token, or with `bot_id`, carry `bot_id`, `app_id`, and `bot_profile`. Set the icon with `bot_icon` on an OAuth app or `icon` on a `bots` entry.
 - `reply_broadcast: true` on a thread reply gives it subtype `thread_broadcast`, and it shows in `conversations.history`.
 - With `edit_window_minutes`, `chat.update` returns `edit_window_closed` for messages older than the window (`0` closes it immediately).
 - `conversations.mark` sets the `last_read` that `conversations.info` returns, and dispatches `channel_marked`, `group_marked`, `im_marked`, or `mpim_marked`.
 
 ### Auth & Chat
+Slack accepts the token as an `Authorization: Bearer <token>` header, or as a `token` parameter in an `application/x-www-form-urlencoded` request body. Slack does not accept a token in the query string, and a JSON request must send it in the header. For compatibility, the emulator also accepts a `token` argument for `auth.revoke` and `apps.uninstall` in a JSON body or the query string.
 
 - `POST /api/auth.test` - test authentication
 - `POST /api/auth.revoke` - revoke the calling token (`test=1` checks without revoking); later Web API calls with it return `invalid_auth`. Revoking a bot token keeps the app installed but deactivates the bot user and removes it from its channels, so it gets no more `app_mention` events until the app is installed again
@@ -1199,15 +1207,14 @@ slack:
 - `POST /api/chat.meMessage` - /me message
 
 ### Conversations
-
 - `POST /api/conversations.list` - list conversations (cursor pagination, `types`, `exclude_archived`)
 - `POST /api/conversations.info` - get channel info
 - `POST /api/conversations.create` - create channel
 - `POST /api/conversations.archive` / `conversations.unarchive` - archive/restore channel
 - `POST /api/conversations.rename` - rename channel
 - `POST /api/conversations.setTopic` / `conversations.setPurpose` - update topic/purpose
-- `POST /api/conversations.history` - channel history with rich message fields
-- `POST /api/conversations.replies` - thread replies with rich message fields
+- `POST /api/conversations.history` - channel history with rich message fields, bounded by `oldest` and `latest` (exclusive unless `inclusive` is set)
+- `POST /api/conversations.replies` - thread replies with rich message fields, bounded by `oldest` and `latest` on the replies (the parent message is always returned)
 - `POST /api/conversations.join` / `conversations.leave` - join/leave
 - `POST /api/conversations.invite` / `conversations.kick` - manage membership
 - `POST /api/conversations.open` / `conversations.close` - open/close DMs and MPIMs
@@ -1215,18 +1222,30 @@ slack:
 - `POST /api/conversations.members` - list members
 
 ### Users & Reactions
-
 - `POST /api/users.list` - list users (cursor pagination)
 - `POST /api/users.info` - get user info
 - `POST /api/users.lookupByEmail` - lookup by email
+- `POST /api/users.conversations` - list the conversations a user belongs to (cursor pagination, `types`, `exclude_archived`, optional `user`)
 - `GET /api/users.profile.get` / `POST /api/users.profile.get` - get user profile fields
 - `POST /api/users.profile.set` - update profile fields, status, and custom fields
 - `GET /api/users.getPresence` / `POST /api/users.getPresence` - get active or away presence
 - `POST /api/users.setPresence` - set the authed user to away or automatic presence
 - `POST /api/reactions.add` / `reactions.remove` / `reactions.get` - manage reactions
 
-### Files
+### Search
+- `POST /api/search.messages` - search message text, block text, and attachment text in conversations the caller can read, with quoted phrases and the `in:`, `from:`, `before:`, `after:`, and `on:` modifiers
+- `POST /api/search.all` - the `search.messages` results with empty `files` and `posts` results, since files are not searched
 
+Search requires a user token, and bot tokens return `not_allowed_token_type`. Terms match at word boundaries, and a trailing `*` matches any word with that prefix. Search accepts `sort` (`score` or `timestamp`), `sort_dir`, `count` (default 20, maximum 100), and `page` (maximum 100). `in:<@USER_ID>` limits results to the direct message with that user. Other Slack modifiers, such as `has:` and `is:`, are matched as plain text instead of filters, `highlight` is ignored, and private conversations, DMs, and MPIMs are searched only when the caller is a member.
+
+### User groups
+- `GET /api/usergroups.list` / `POST /api/usergroups.list` - list user groups (`include_users`, `include_count`, `include_disabled`)
+- `POST /api/usergroups.create` / `usergroups.update` - create a group or change its name, `handle`, description, and default `channels`
+- `POST /api/usergroups.disable` / `usergroups.enable` - disable or re-enable a group
+- `GET /api/usergroups.users.list` / `POST /api/usergroups.users.list` - read a group's members
+- `POST /api/usergroups.users.update` - replace a group's members
+
+### Files
 - `POST /api/files.getUploadURLExternal` - create a local external upload session
 - `POST /upload/v1/:fileId` - receive raw uploaded file bytes
 - `POST /api/files.completeUploadExternal` - complete uploads and optionally share file messages
@@ -1236,7 +1255,6 @@ slack:
 - `POST /api/files.delete` - delete a completed file
 
 ### Pins & Bookmarks
-
 - `POST /api/pins.add` - pin a message to a channel
 - `GET /api/pins.list` / `POST /api/pins.list` - list pinned message items for a channel
 - `POST /api/pins.remove` - remove a message pin from a channel
@@ -1246,7 +1264,6 @@ slack:
 - `POST /api/bookmarks.remove` - remove a bookmark from a channel
 
 ### Views
-
 - `POST /api/views.publish` - publish or update an App Home view for a user
 - `POST /api/views.open` - open a modal view
 - `POST /api/views.update` - update a view by `view_id` or `external_id`
@@ -1256,7 +1273,6 @@ slack:
 Modal opens and pushes accept `trigger_id` or `interactivity_pointer` from an interaction payload or `/api/views.generateTriggerId`. Generate push values with an existing `view_id`. Triggers expire after 3 seconds by default; set `slack.view_trigger_ttl_seconds` to a positive number to allow more time in local tests.
 
 ### Team, Bots & Webhooks
-
 - `POST /api/team.info` - workspace info
 - `POST /api/bots.info` - bot info
 - `POST /services/:teamId/:botId/:webhookId` - incoming webhook with text or rich payload fields
@@ -1333,7 +1349,6 @@ A button payload's `response_url` accepts JSON without a bearer token, up to fiv
 A modal receiver must acknowledge within three seconds. An empty HTTP 200 closes the submitted view, while `response_action: "clear"` closes its stack. `errors` retains the view and returns block errors; `update` replaces its contents; `push` adds a new view subject to the three-view limit. Delivery failures and invalid acknowledgements leave the modal open. Shortcuts, slash commands, non-button actions, `view_closed`, and `block_suggestion` are not simulated.
 
 ### OAuth
-
 - `GET /oauth/v2/authorize` - authorization (shows user picker)
 - `POST /oauth/v2/authorize/callback` - local user picker callback that creates the auth code
 - `POST /api/oauth.v2.access` - token exchange
@@ -1344,7 +1359,6 @@ A modal receiver must acknowledge within three seconds. An empty HTTP 200 closes
 Uninstall dispatches `app_uninstalled` and `tokens_revoked` to matching event subscriptions with the removed app's `api_app_id`. `tokens_revoked.tokens.oauth` and `.bot` contain deduplicated user IDs, never token strings. Credentials are invalid before callbacks are delivered. Handlers should accept either event order. The app definition remains available for a new OAuth installation; reinstalling issues fresh tokens without reactivating revoked ones.
 
 ### Inspector
-
 - `GET /` - tabbed local inspector for conversations, messages, files, views, auth records, incoming webhooks, event subscriptions, and event deliveries
 
 When a supported Slack write emits an `event_callback`, the payload contains the inner `event` plus outer `token`, `api_app_id`, `authorizations`, `team_id`, `event_id`, and `event_time`. The team comes from the presented Slack token's installation; development tokens without a stored Slack record fall back to the affected channel, user, or file's team, then the seeded workspace team (or `T000000001`). Incoming webhook posts use their webhook record's team, or the target channel's team when no record matches. `event_time` is an integer Unix timestamp in seconds. Each logical event gets a new `event_id`, shared across deliveries to multiple subscribers.
@@ -1353,11 +1367,13 @@ Callbacks identify each workspace installation with its recipient `api_app_id` a
 
 Every inner event includes `event_ts`. Message events include `channel_type` (`channel`, `group`, `im`, or `mpim`). Posts made with an issued or seeded bot token include the bot's `bot_id`, `app_id`, and `bot_profile` when the corresponding bot record exists. These fields persist in history, replies, and updates so handlers can identify their own messages. Removing an installed bot with `conversations.kick` or `conversations.leave` also emits `channel_left` or `group_left`, with `actor_id` and `event_ts`, for the affected app.
 
+App event receivers are reached only at validated addresses. A `request_url` hostname is resolved when the subscription is registered and again on each delivery and retry, and every address it answers with must be public or covered by `slack.event_subscription_allowed_origins`; local receivers named `localhost`, a `.localhost` name, or a loopback address stay available. Each allowlist entry matches the request URL's origin exactly by scheme, host, and port. The connection then uses the validated address. Payloads scoped to a bot also drop file shares it cannot see: a `file_shared` event, and the `files` arrays inside message events for a file share, an edited or deleted message, or a pin item, keep only conversations the bot belongs to.
+
 To test bot handlers, invite an installed app's `bot_user_id` with `conversations.invite`, subscribe to `app_mention`, then post text containing `<@BOT_USER_ID>` with `chat.postMessage`. Channel mentions produce one callback per mentioned app, with outer `api_app_id`, inner `event_ts`, and the original message and thread identity. DMs and MPIMs use `message` events.
 
-Slack scope checks are relaxed by default so local tests can use simple bearer tokens. Set `slack.strict_scopes: true` in seed config to make supported Web API methods return Slack-style `missing_scope` errors with `needed` and `provided` fields. Strict mode checks `chat:write`, `channels:read`, `channels:history`, `channels:join`, `channels:manage`, `channels:write`, `groups:read`, `groups:history`, `groups:write`, `im:read`, `im:history`, `im:write`, `mpim:read`, `mpim:history`, `mpim:write`, `users:read`, `users:read.email`, `users.profile:read`, `users.profile:write`, `users:write`, `files:read`, `files:write`, `pins:read`, `pins:write`, `bookmarks:read`, `bookmarks:write`, `reactions:read`, `reactions:write`, `team:read`, `search:read`, `emoji:read`, `usergroups:read`, and `admin.conversations:write`. Slack lists no method-specific scopes for `views.publish`, `views.open`, `views.update`, or `views.push`, so the emulator requires auth but does not add strict-scope checks for those methods. Strict mode also rejects tokens the emulator did not issue: a token that does not come from seed config, server options, or an OAuth exchange returns `invalid_auth` instead of acting as the default user.
+Slack scope checks are relaxed by default so local tests can use simple bearer tokens. Set `slack.strict_scopes: true` in seed config to make supported Web API methods return Slack-style `missing_scope` errors with `needed` and `provided` fields. Strict mode checks `chat:write`, `channels:read`, `channels:history`, `channels:join`, `channels:manage`, `channels:write`, `groups:read`, `groups:history`, `groups:write`, `im:read`, `im:history`, `im:write`, `mpim:read`, `mpim:history`, `mpim:write`, `users:read`, `users:read.email`, `users.profile:read`, `users.profile:write`, `users:write`, `files:read`, `files:write`, `pins:read`, `pins:write`, `bookmarks:read`, `bookmarks:write`, `reactions:read`, `reactions:write`, `search:read`, `team:read`, `usergroups:read`, `usergroups:write`, `search:read`, `emoji:read`, `usergroups:read`, and `admin.conversations:write`. Slack lists no method-specific scopes for `views.publish`, `views.open`, `views.update`, or `views.push`, so the emulator requires auth but does not add strict-scope checks for those methods. Strict mode also rejects tokens the emulator did not issue: a token that does not come from seed config, server options, or an OAuth exchange returns `invalid_auth` instead of acting as the default user.
 
-Current Slack limits: Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, RTM, slash commands, shortcuts, and interaction types other than button actions and modal submissions, user group writes, reminders, stars, calls, canvases, lists, functions, workflows, chat streaming, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
+Current Slack limits: Slack Connect invitation and approval flows, per-workspace channel settings, other Enterprise Grid admin APIs, Audit Logs API, SCIM, Legal Holds, slash commands, shortcuts, and interaction types other than button actions and modal submissions, reminders, stars, calls, canvases, lists, functions, workflows, chat streaming, legacy `files.upload`, exact rate limiting, and paid-plan behavior are not implemented.
 
 ## Resend API
 
@@ -1475,84 +1491,93 @@ To test inbound SMS webhooks, configure a seeded phone number `sms_url`, then ca
 Current Twilio limits: no carrier delivery, A2P 10DLC, toll-free verification, real phone number purchasing, exact rate limits, Studio, Flex, TaskRouter, Video, Sync, Segment, SendGrid, Conversations SDK websocket behavior, or complete TwiML interpreter.
 
 ## AI API
-Deterministic OpenAI Responses, Chat Completions, and Anthropic Messages emulation. Replies are scripted by rules, not generated by a model, so the same request returns the same answer on every run. Text, streaming, structured output, tool loops, reasoning, refusals, stored responses, errors, mid-stream disconnects, and stalls are all available on demand, offline and without keys.
 
-### Base URL
+Deterministic OpenAI Responses, Chat Completions, Anthropic Messages, and Gemini emulation, plus image, audio, video, and decision APIs. Scripted rules and deterministic defaults control replies, so the same config and request sequence repeat across runs.
 
 ```bash
 npx emulate start --service ai --port 4014
 ```
 
-A single selected service otherwise uses the base port, normally 4000. In an all-services run, `ai` listens on port 4014. Point clients at `http://localhost:4014/v1`. Any path prefix works, such as `/v1` or `/api/v1`; the format is selected from the end of the request path. API keys are accepted but never required, stored, or logged. Every generation response carries a deterministic request id: `x-request-id` on the OpenAI routes and `request-id` on the Anthropic Messages route.
+Without `--port`, a single service uses `EMULATE_PORT`, `PORT`, or `4000`. In an all-services run, `ai` listens on port `4014`.
 
 ### Clients
 
-The official OpenAI SDK reads `OPENAI_BASE_URL`, or you can pass the base URL explicitly:
+Point OpenAI clients at `http://localhost:4014/v1` and the Anthropic SDK at `http://localhost:4014`. The emulator ignores API keys, though most SDKs require a placeholder string.
 
 ```typescript
-import OpenAI from 'openai'
+import OpenAI from "openai";
+import Anthropic from "@anthropic-ai/sdk";
+import { createOpenAI } from "@ai-sdk/openai";
 
-const openai = new OpenAI({
-  baseURL: 'http://localhost:4014/v1',
-  apiKey: 'test',
-})
-
-const chat = await openai.chat.completions.create({
-  model: 'gpt-x',
-  messages: [{ role: 'user', content: 'Hi' }],
-})
-
-const response = await openai.responses.create({
-  model: 'gpt-x',
-  input: 'Hi',
-})
+const client = new OpenAI({ baseURL: "http://localhost:4014/v1", apiKey: "test" });
+const anthropic = new Anthropic({ baseURL: "http://localhost:4014", apiKey: "test" });
+const openai = createOpenAI({ baseURL: "http://localhost:4014/v1", apiKey: "test" });
 ```
 
-The Vercel AI SDK uses the standard OpenAI provider. `openai(...)` posts to `/responses`; `openai.chat(...)` posts to `/chat/completions`:
+- The Anthropic SDK adds `/v1/messages` itself, so omit `/v1` from its base URL.
+- `openai("gpt-x")` uses `/v1/responses`, and `openai.chat("gpt-x")` uses `/v1/chat/completions`. `createOpenAICompatible` uses Chat mode; for `generateObject`, set `supportsStructuredOutputs: true` or script an `object` reply.
+- The official OpenAI SDK also reads `OPENAI_BASE_URL`.
+- Vercel AI Gateway's OpenAI-compatible `/v1` surface works through either provider. Any model slug is accepted and echoed back.
+- Plain model strings go through `@ai-sdk/gateway`, which the emulator serves for text, images, speech, transcription, video, and decisions:
 
 ```typescript
-import { createOpenAI } from '@ai-sdk/openai'
-import { generateText } from 'ai'
+import { createGateway, generateText } from "ai";
 
-const openai = createOpenAI({
-  baseURL: 'http://localhost:4014/v1',
-  apiKey: 'test',
-})
+globalThis.AI_SDK_DEFAULT_PROVIDER = createGateway({ baseURL: "http://localhost:4014/v4/ai", apiKey: "test" });
 
-const responses = await generateText({
-  model: openai('anthropic/claude-sonnet-5'),
-  prompt: 'Hi',
-})
-
-const chat = await generateText({
-  model: openai.chat('gpt-x'),
-  prompt: 'Hi',
-})
+const result = await generateText({ model: "anthropic/claude-sonnet-5", prompt: "Hi" });
 ```
 
-`@ai-sdk/openai-compatible` works in Chat mode against the same base URL. Vercel AI Gateway's OpenAI-compatible `/v1` surface works through either provider, and any model slug is accepted and echoed back. `createOpenAICompatible` sends `json_object` without a schema unless the provider sets `supportsStructuredOutputs: true`, so `generateObject` against the default `{}` reply fails its schema check: set `supportsStructuredOutputs: true`, or script the object with an `object` reply rule. The private `@ai-sdk/gateway` protocol is not supported.
+### Coding agents
 
-### Data routes
+Each line below points a coding agent at an AI service on port `4014`. Any model id works, and replies echo the id the agent asked for.
 
-- `POST /v1/chat/completions` - Chat Completions, unary or streamed
-- `POST /v1/responses` - Responses, unary or streamed
-- `POST /v1/messages` - Anthropic Messages, unary or streamed
-- `GET /v1/responses/{id}` - retrieve a stored response
-- `DELETE /v1/responses/{id}` - delete a stored response
-- `GET /v1/models` - list configured and previously requested model ids
+- Codex CLI 0.178: `CODEX_API_KEY=test codex -c 'openai_base_url="http://localhost:4014/v1"'`. Codex opens a WebSocket at `/v1/responses` before it sends a turn, and the emulator answers it, so the session runs on one connection with no HTTP fallback. Codex ignores `OPENAI_BASE_URL`, and a custom `model_providers` entry with `wire_api = "responses"` uses HTTP only.
+- Claude Code: `ANTHROPIC_BASE_URL=http://localhost:4014 ANTHROPIC_API_KEY=test claude`. The Messages route serves it.
+- fx: add `"providers": {"emulate": {"base_url": "http://localhost:4014/v1", "protocol": "openai-responses", "auth": {"type": "none"}}}` to `~/.fx/settings.json`, then run `fx --provider emulate --model gpt-5.5`.
+- pi: add a provider to `~/.pi/agent/models.json` with `baseUrl` `http://localhost:4014/v1`, `api` `openai-responses`, and `apiKey` `test`, then run `pi --provider emulate --model gpt-5.5`.
+- OpenCode: add `"provider": {"emulate": {"npm": "@ai-sdk/openai-compatible", "name": "emulate", "options": {"baseURL": "http://localhost:4014/v1", "apiKey": "test"}, "models": {"gpt-5.5": {}}}}` to `~/.config/opencode/opencode.json`, then run `opencode run "your prompt"`.
 
-An unsupported data path such as `/v1/embeddings` returns the native 404 naming the supported paths.
+The Responses WebSocket carries one `response.create` frame per turn on `/v1/responses`. Each reply arrives as the event objects a streamed HTTP reply carries, ending at `response.completed`, and an error arrives as `{"type": "error", "status": ..., "error": {...}}`. A frame with `generate: false` is a warmup: it is validated, answered with an empty response, and it leaves rule budgets for the turns that follow. Over the WebSocket, replies carry opaque response ids, the route applies the same Host and Origin rule as the HTTP data routes so a page on another site cannot open it, and a reply kept for `previous_response_id` replay stays bound to the connection that produced it.
 
-### Rules
+### Gemini
 
-Rules live under `ai.rules` in seed config or are replaced at runtime. They are evaluated in order and the first match wins. Every supplied matcher must hold. `times` is a per-rule budget consumed on every selection, including injected errors, so an exhausted rule is skipped.
+Text streams follow Gemini's shape with `usageMetadata` on every event, a turn's function calls in one event, and `finishReason` on a final empty-text event that carries `thoughtSignature` only when the reply made no function call.
+
+### Routes
+
+| Method | Path                                | Purpose                                                                |
+| ------ | ----------------------------------- | ---------------------------------------------------------------------- |
+| POST   | `/v1/chat/completions`              | Chat Completions, unary or streamed                                    |
+| POST   | `/v1/responses`                     | Responses, unary or streamed                                           |
+| POST   | `/v1/messages`                      | Anthropic Messages, unary or streamed                                  |
+| POST   | `/v1/messages/count_tokens`         | Anthropic token count, the same estimate as `usage.input_tokens`       |
+| POST   | `/v1/messages/batches`              | Create a Message Batch, ended immediately with the Messages rules      |
+| GET    | `/v1/messages/batches/{id}`         | Retrieve a Message Batch                                               |
+| GET    | `/v1/messages/batches/{id}/results` | Batch results as JSONL                                                 |
+| GET    | `/v1/responses/{id}`                | Retrieve a stored response                                             |
+| DELETE | `/v1/responses/{id}`                | Delete a stored response                                               |
+| WS     | `/v1/responses`                     | Responses over a WebSocket, one `response.create` frame per turn       |
+| GET    | `/v1/models`                        | List configured and previously requested model ids                     |
+| GET    | `/_ai/calls`                        | Recorded calls                                                         |
+| DELETE | `/_ai/calls`                        | Clear the call record                                                  |
+| GET    | `/_ai/rules`                        | Active rules with remaining budgets                                    |
+| PUT    | `/_ai/rules`                        | Replace active rules without restarting                                |
+| POST   | `/_ai/reset`                        | Restore seeded rules and budgets, and clear calls and stored responses |
+| GET    | `/`                                 | Read-only inspector with Calls and Rules tabs                          |
+
+- Any path prefix works, such as `/api/v1`. Unsupported data paths default to a native OpenAI 404 naming the supported paths.
+- `/v1/responses` replies carry the documented Responses object fields, including `store`, `image.context_compression`, `input_transformations`, `tool_usage`, `service_tier`, `text.verbosity`, a model-dependent `reasoning.context`, and `phase` on assistant messages.
+- Messages client tools accept an optional `input_schema`. Hosted tool types return a 400.
+- Errors on `/v1/messages` use Anthropic's envelope. Unsupported paths under `/v1/messages`, and any request with an `anthropic-version` header outside that family, return `not_found_error` in that envelope.
+
+### Seed rules
+
+Save rules under `ai` in `emulate.config.yaml` (or pass `--seed <file>`):
 
 ```yaml
 ai:
   strict: false
-  timing:
-    ttftMs: 0
-    chunkDelayMs: 0
   models: [gpt-x]
   rules:
     - id: weather-call
@@ -1573,90 +1598,142 @@ ai:
       reply:
         - type: text
           text: The temperature in Paris is 20 C.
-
-    - id: rate-limit-once
-      match: { textContains: retry }
-      times: 1
-      error:
-        status: 429
-        message: Injected rate limit. Retry this request.
-        headers:
-          retry-after: "1"
 ```
 
-In a project config with a `services:` map, the seed goes under `services.<name>.seed`, not a top-level `ai:` block, which would start a second service named `ai`:
+- Rules run in order, and the first match wins. Matchers are `task` (`text` by default, or `image`, `speech`, `transcription`, `video`, or `decision`), `model`, `format`, `stream`, `textContains`, `tool`, `hasToolResult`, and `file`.
+- Each rule sets one of `reply` (`text`, `object`, `tool_call`, `reasoning`, `refusal`, or `image`, `audio`, `video`, `decision` on their tasks), `variants` (shuffled by `ai.random.seed`, with retries taking the next entry), or `error`. `times` caps how often a rule fires, including errors and retries.
+- `timing.ttftMs` and `timing.chunkDelayMs` default to `0`. `fault` disconnects or stalls a stream after a counted number of chunks and requires `match: { stream: true }`.
+- `reasoningField` (`reasoning` for OpenRouter, Groq, Ollama, and current vLLM, or `reasoning_content` for DeepSeek, Fireworks, xAI, and older vLLM) carries a text rule's `reasoning` text in Chat Completions; without it Chat replies report only reasoning tokens.
+- With no matching rule, defaults echo the latest user text, generate schema-valid objects, or build a forced tool call. Image requests get deterministic images, speech requests get silence, audio gets `This is a deterministic transcript of <file name>.`, video jobs complete on the second status read with a gray MP4, and decisions get deterministic probabilities. Set `strict: true` to return a native 400 with the missing rule as YAML and JSON.
+- Control routes and the inspector are same-origin only (requests without `Origin` are allowed). Data routes allow requests without `Origin`, same-origin requests, and loopback browser origins; other websites get 403.
+- Keys, auth headers, URL credentials, and file bytes are never recorded. Responses are stored by default; `store: false` skips storage.
 
-```yaml
-services:
-  llm:
-    emulator: ai
-    seed: { rules: [{ id: weather, match: { textContains: weather }, reply: [{ type: text, text: Sunny }] }] }
-```
+### Limits
 
-Matchers are `model` (with `*` wildcards), `format` (`openai-chat`, `openai-responses`, or `anthropic-messages`), `stream`, `textContains` (case-sensitive, latest user instruction only, excluding tool results), `tool` (a declared tool, with `*` wildcards), `hasToolResult`, and `file` (`true` for any attachment, including one returned inside a tool result, or a media-type glob). Reply events are `text`, `object` (sent as JSON text), `tool_call`, `reasoning` (a Responses summary or a Messages `thinking` block; Chat has no field for it), and `refusal` (native shape). A rule has one of `reply`, `variants`, or `error`. `finish` and `timing` go with `reply` or `variants`, and `fault` also requires `match: { stream: true }`. A `tool_call` event's `arguments` must be a JSON object; a string is rejected at startup and on `PUT /_ai/rules`. A fault disconnects or stalls a stream after a counted number of content chunks.
+- Hosted tools, custom tools, allowed tool choice, background mode, the Conversations API, multiple candidates, audio input and output on Responses, and legacy functions return a native 400 naming the feature on OpenAI routes.
+- `@ai-sdk/openai` cannot parse a native refusal part. Test native refusals with the `openai` SDK, and script the same text as `text` for AI SDK apps.
 
-Set `timing.ttftMs` and `timing.chunkDelayMs` globally or per rule. Both default to zero, so replies are instant. `ttftMs` is the wait before the first byte of any reply, streamed or not, and `chunkDelayMs` is the gap between the frames of a stream. Delays are abortable: a client close or reset cancels pending timers.
+- `POST /v1/messages/count_tokens` does not require `max_tokens`, returns `{ "input_tokens": n }` from the same estimate as a later `messages.create`, records the call, and still fails when an error rule matches.
+- Message Batches keep the newest batches, up to 1,000 batches and 64 MiB of results in total. A create whose results would exceed 64 MiB fails with `413 request_too_large`.
+- Paths with no route return the native 404 naming the supported paths: the Gemini Interactions API, embeddings, image variations, file uploads, input item listing, OpenAI token counting, and response cancellation.
 
-Request limits apply to every reply, scripted or default. A stop sequence (`stop` on Chat Completions) cuts the reply text at the first match; the sequence is not returned, nothing after it is sent, and the reply ends with `stop`. On Messages, `stop_sequences` works the same way, and the reply reports `stop_reason: "stop_sequence"` with the match in `stop_sequence`. A token cap (`max_completion_tokens` or `max_tokens` on Chat Completions, `max_output_tokens` on Responses) counts output at one token per four characters, the same estimate the usage numbers use. A reply over the cap is cut there and ends with `length`, which Responses reports as `status: "incomplete"` with `incomplete_details.reason: "max_output_tokens"`. A tool call that does not fit is dropped whole rather than sent partially. On Messages, `max_tokens` is the cap, and a reply over it ends with `stop_reason: "max_tokens"`. A rule's own `finish` still wins when it is set.
+Reference: [AI Responses documentation](https://emulate.dev/docs/ai) and [agent skill](skills/ai/SKILL.md).
 
-### Defaults and strict mode
+## WebAuthn
 
-With no matching rule, the service echoes the latest user text, returns a deterministic schema-valid object when a schema was requested, returns `{}` for JSON mode without a schema, generates a call when a tool is forced, acknowledges a tool result or an attachment-only request, and accepts and echoes any model id.
+A standalone reference relying party for passkey registration and sign-in. It issues registration and authentication options, verifies attestation and assertion responses, and stores passkeys in memory. It is not an identity provider: it issues no tokens, cookies, or sessions, and it does not manage user accounts, so the application keeps its own session.
 
-Supported schema features are `type`, `properties`, `required`, `enum`, `const`, `items`, numeric and length bounds, `nullable`, the first `anyOf` branch that yields a valid sample, the first `oneOf` branch whose sample matches exactly one branch (the native 400 when none does), and local `$ref`, with recursion bounded. Keywords written next to `$ref`, `anyOf`, or `oneOf` shape the sample as well. A schema outside that subset returns a native 400 naming the schema path. A string with `pattern` is generated only when it also has a common `format` the generator knows; otherwise the request returns the native 400 asking for an explicit reply rule. A format sample, `enum` value, or `const` that fails the pattern returns the same 400, and pattern checks run under a time limit.
-
-Set `ai.strict: true` to turn every unmatched request into a native 400 naming the model and tools and including the missing rule as YAML and as a JSON body for the rules endpoint.
-
-### Stored responses and the call record
-
-Responses are stored by default so multi-turn sessions and item references resolve. Set `store: false` to skip storage. Unknown `previous_response_id` and item references are treated as empty context, so a request still succeeds. A function call with no matching `function_call_output` returns OpenAI's 400, `No tool output found for function call <id>.`, unless the history it refers to is missing.
-
-Every generation request is recorded with its format, model, `matched`, normalized prompt and tool arguments, and outcome. `matched` is `{ "id": "<rule id>", "remaining": <budget left or null>, "rule": <the rule as it was when it answered> }` for a rule, `{ "default": "<kind>" }` when a default answered, and `null` when strict mode rejected the request. The last 500 calls are kept. Stored responses are capped at the most recent 1000; older ones are evicted. Keys, auth headers, and file bytes are never recorded. Attachment metadata records the name, media type, size, and hash only.
-
-### Control routes and inspector
-
-All control routes and the inspector are same-origin only, reads included. curl and tests without an `Origin` header work; a browser page from another origin gets 403. Data routes accept SDK and server calls, which send no `Origin`, and browser pages served on this machine (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`); a page on any other website gets 403. Startup warns when the service listens beyond loopback. The AI service also checks the request's own host, so a website whose name is rebound to this machine cannot read it: it answers only on loopback names, IP addresses, and the host of its base URL, and any other name gets 403. To allow another name, such as a Docker service name, start with `--base-url http://<host>:<port>`. When embedded through `createEmulateHandler`, set `publicUrl` to the public origin.
-
-- `GET /_ai/calls` - recorded calls
-- `DELETE /_ai/calls` - clear the call record
-- `GET /_ai/rules` - active rules with remaining budgets
-- `PUT /_ai/rules` - replace the active rules without restarting
-- `POST /_ai/reset` - restore seeded rules and budgets, and clear calls and stored responses
-- `GET /` - read-only inspector with Calls and Rules tabs
-
-`GET /_ai/calls` returns a bare JSON array, oldest first. `DELETE /_ai/calls` returns `{ "deleted": <count> }`. `GET /_ai/rules` and `PUT /_ai/rules` return `{ "rules": [...], "strict": <bool>, "timing": {...}, "random": { "seed": <number> }, "models": [...] }` with each rule's `remaining` budget (`null` means unlimited), in the shape `PUT` accepts. `POST /_ai/reset` returns `{ "reset": true }`.
+### Base URL
 
 ```bash
-curl -s http://localhost:4014/_ai/calls | jq
-
-curl -X PUT http://localhost:4014/_ai/rules \
-  -H "Content-Type: application/json" \
-  -d '{
-    "rules": [
-      {
-        "id": "hello",
-        "match": { "textContains": "Hi" },
-        "reply": [{ "type": "text", "text": "Hello from emulate." }]
-      }
-    ]
-  }'
+npx emulate start --service webauthn --port 4016
 ```
 
-An invalid replacement returns 400 with the failing path and leaves the previous rules active. `PUT` replaces the whole runtime config, so include `strict`, `timing`, `random`, and `models` in the body to keep them; a body with only `rules` resets them to their defaults, and a reset seed changes the order of seeded variants. Every replacement also restores each rule's full `times` budget. Runtime replacements are ephemeral: reset restores the seeded rules.
+A single selected service otherwise uses the base port, normally 4000. In an all-services run, `webauthn` listens on port 4016. Use `http://localhost:<port>`, never `127.0.0.1`: W3C WebAuthn requires a domain relying party ID, and the emulator rejects IP literals.
 
-### Refusals, attachments, and limits
+### Routes
 
-A refusal rule produces OpenAI's native refusal shape only when a rule asks for one. The AI SDK cannot parse it: `@ai-sdk/openai` 3.x and 4.x reject a native Responses refusal part in non-streaming mode with a parse error and drop it when streaming, and Chat parsing omits `refusal`. Test native refusal handling with the official `openai` SDK; for app behavior through the AI SDK, script the same user-visible content as `text`.
+- `POST /register/options` - `{ "username": "ada" }` returns `PublicKeyCredentialCreationOptionsJSON`
+- `POST /register/verify` - a `RegistrationResponseJSON` returns a `Passkey`
+- `POST /authenticate/options` - `{ "username": "ada" }` for a scoped sign-in, or `{}` for a discoverable credential, returns `PublicKeyCredentialRequestOptionsJSON`
+- `POST /authenticate/verify` - an `AuthenticationResponseJSON` returns a `Passkey`
+- `GET /credentials` - stored passkeys as `{ "credentials": Passkey[] }`
+- `DELETE /credentials/:id` - removes one passkey and returns `204`
+- `GET /` - browser inspector: `?tab=credentials` lists and deletes passkeys, `?tab=try` registers and signs in
 
-Attachments are input only. The emulator never reads their contents to produce an answer; rules decide the reply. Inline bytes are hashed, measured, and dropped. Responses accepts `input_file` with inline data, a URL, or a file id, plus `input_image`. Chat accepts `file` parts with inline data or a file id, and `image_url`; Chat files must be PDFs and Chat does not accept file URLs. Malformed inline data returns a native 400. The AI SDK validates attachments before sending, so `@ai-sdk/openai` rejects `text/plain` and other non-PDF, non-image files client-side unless `passThroughUnsupportedFiles` is set.
+Credential payloads use the W3C WebAuthn JSON shapes with no extra envelope. Open `http://localhost:<port>/?tab=try` to register and sign in with the browser's WebAuthn API, where Touch ID, Face ID, Windows Hello, an Android hybrid QR code, or a security key completes the ceremony. Opening the page on `http://127.0.0.1:<port>` shows a hostname warning, because WebAuthn rejects IP relying party IDs.
 
-On the OpenAI routes, result-changing features outside this version return a native 400 naming the feature: hosted tools, custom tools, allowed tool choice, background mode, the Conversations API, multiple candidates, audio input, audio output, and legacy functions.
+### Registration and sign-in
 
-On the Messages route, tools carry `input_schema`, except Anthropic-defined client tools (bash, text editor, computer use, memory), which are accepted by name without one. Server-side tools (web search, web fetch, code execution, tool search, MCP toolset) return a 400. A base64 image source must be `image/jpeg`, `image/png`, `image/gif`, or `image/webp`, and a base64 document source must be `application/pdf`. Messages errors use Anthropic's envelope, and a validation error starts with the failing field, as in `max_tokens: Expected a number.` Unsupported paths under `/v1/messages`, such as `count_tokens`, and any request with an `anthropic-version` header get a `not_found_error` in the same envelope.
+The virtual authenticator drives the flow in tests, and a browser frontend makes the same two calls per flow:
 
-Paths with no route return the native 404 naming the supported paths: Gemini, embeddings, image generation, file uploads, input item listing, token counting, and response cancellation.
+```typescript
+import { createVirtualAuthenticator } from '@emulators/webauthn'
 
-Accepted and ignored, with no effect on replies: OpenRouter `reasoning` fields and unknown optional fields. Reply text is sent as written with no templating.
+const emulator = 'http://localhost:4016'
+const authenticator = createVirtualAuthenticator('http://localhost:3000')
+
+const post = (path: string, body: unknown) =>
+  fetch(`${emulator}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((response) => response.json())
+
+const registrationOptions = await post('/register/options', { username: 'ada' })
+const registration = await authenticator.create(registrationOptions)
+const passkey = await post('/register/verify', registration)
+
+const authenticationOptions = await post('/authenticate/options', { username: 'ada' })
+const assertion = await authenticator.get(authenticationOptions)
+const signedIn = await post('/authenticate/verify', assertion)
+```
+
+Each `Passkey` carries `id`, `username`, `transports`, `device_type`, `backed_up`, `sign_count`, `created_at`, and `last_used_at`, so an application maps it straight into its own user record:
+
+```typescript
+const session = {
+  username: passkey.username,
+  credentialId: passkey.id,
+  transports: passkey.transports,
+  label: passkey.backed_up ? 'Synced passkey' : 'Device-bound passkey',
+  deviceType: passkey.device_type,
+  signCount: passkey.sign_count,
+  createdAt: passkey.created_at,
+  lastUsedAt: passkey.last_used_at,
+}
+```
+
+The authenticator's origin is the application's origin, not the emulator's. The emulator checks it against `rp_id`, so an app on `http://localhost:3000` works against the emulator on `http://localhost:4016`.
+
+### Seed config
+
+```yaml
+webauthn:
+  rp_id: localhost
+```
+
+`rp_id` sets the relying party ID and defaults to the hostname of the advertised `baseUrl`, usually `localhost`. It rejects IP literals. Origins must use `https:`, or `http://localhost` with any `*.localhost` subdomain, and their hostname must equal `rp_id` or be a subdomain of it. Because the check is structural, an external app on `http://localhost:3000` works unconfigured. The block also accepts the usual `port` and `baseUrl` overrides, and any other key fails startup with its path.
+
+### Virtual authenticator
+
+`createVirtualAuthenticator(origin, kind = "passkey")` is exported from `@emulators/webauthn`. `"passkey"` emulates Touch ID, Face ID, Android biometrics, and synced passkeys, with an always-zero signature counter. `"security-key"` emulates a USB hardware key, with a counter that increments on every assertion. `create(options)` returns a `RegistrationResponseJSON`, and `get(options, credentialId?)` returns an `AuthenticationResponseJSON`. Private keys stay client-side; only public keys and signatures are sent.
+
+### Errors
+
+Every error uses `{ "error": { "code": "<code_name>", "message": "<message>" } }`. Codes are `invalid_request`, `challenge_not_found`, `origin_not_allowed`, `rp_id_mismatch`, `credential_not_found`, and `verification_failed`. Challenges expire after five minutes and are single use, so request fresh options before retrying a failed verification.
+
+## Shopify Storefront API
+
+Stateful Shopify Storefront GraphQL API emulation built against Shopify's official `2026-10` Storefront schema. Supports catalog reads, variant matrices (`encodedVariantExistence` and `encodedVariantAvailability`), `@inContext` localization and per-market price overrides, collections with faceted `ProductFilter` filtering, search and predictive search, cart mutations and discount codes, content (menus, pages, blogs, articles, shop policies, sitemap, metafields, metaobjects), deterministic PNG placeholders at `/cdn/shop/files/*`, a local checkout UI, and a tabbed inspector with a coverage ledger.
+
+### Start
+
+```bash
+# Shopify only (defaults to http://localhost:4000)
+npx emulate --service shopify
+
+# Serve over HTTPS at https://shopify.emulate.localhost (recommended for Shopify SDKs)
+npx emulate --service shopify --portless
+```
+
+When all services are started together, Shopify listens on `http://localhost:4017`.
+
+### HTTPS and SDKs
+
+Official clients built on `@shopify/graphql-client` (`@shopify/storefront-api-client`), `vercel/commerce`, and `vercel/shop` prefix or rewrite `storeDomain` to `https://`. Run `npx emulate --service shopify --portless` and set your store domain to `shopify.emulate.localhost`, or pass a `customFetchApi` in tests. `@shopify/hydrogen`'s `createStorefrontClient` also accepts an explicit `http://localhost:<port>` domain.
+
+### Endpoints
+
+- `POST /api/:version/graphql.json` - Storefront GraphQL endpoint (accepts any valid `YYYY-MM` version or `unstable`, with `X-Shopify-API-Version` fall-forward header)
+- `POST /api/graphql.json` - Unversioned Storefront GraphQL alias
+- `GET /cart/c/:token` - Local checkout UI rendered for `cart.checkoutUrl` (completing checkout decrements tracked inventory and invalidates the cart)
+- `GET /cdn/shop/files/:name` - Deterministic placeholder PNGs (honors `width` and `height` query params)
+- `GET /` - Tabbed inspector for overview snippets, products, collections, carts, markets, tokens, and the unimplemented-field coverage ledger
+
+### Auth
+
+Supports tokenless requests, public tokens (`X-Shopify-Storefront-Access-Token`), and private delegate tokens (`Shopify-Storefront-Private-Token` plus optional `Shopify-Storefront-Buyer-IP`). Default mode accepts tokenless requests and any non-empty token while rejecting known seeded tokens sent in the wrong header (for example, a private token in the public header). Set `shopify.strict_tokens: true`, `shopify.strict_scopes: true`, or `shopify.strict_coverage: true` in seed config for strict validation. With `strict_scopes`, tokenless requests and unknown tokens carry no scopes instead of inheriting every scope. Default seeded tokens are `shptka_emulate_public` and `shptka_emulate_private`.
 
 ## Telegram Bot API
 
@@ -1849,9 +1926,7 @@ Supported operations:
 - `PurgeQueue`, `DeleteQueue`
 
 ### IAM
-
 All operations via `POST /iam/` with `Action` parameter:
-
 - `CreateUser`, `GetUser`, `ListUsers`, `DeleteUser`
 - `CreateAccessKey`, `ListAccessKeys`, `DeleteAccessKey`
 - `CreateRole`, `GetRole`, `ListRoles`, `DeleteRole`
@@ -1868,13 +1943,11 @@ const cognito = new CognitoIdentityProviderClient({
   region: "us-east-1",
   credentials: { accessKeyId: "local-access-key", secretAccessKey: "local-secret" },
 });
-const result = await cognito.send(
-  new InitiateAuthCommand({
-    ClientId: "emulateclient",
-    AuthFlow: "USER_PASSWORD_AUTH",
-    AuthParameters: { USERNAME: "developer", PASSWORD: "LocalPass123!" },
-  }),
-);
+const result = await cognito.send(new InitiateAuthCommand({
+  ClientId: "emulateclient",
+  AuthFlow: "USER_PASSWORD_AUTH",
+  AuthParameters: { USERNAME: "developer", PASSWORD: "LocalPass123!" },
+}));
 ```
 
 A default User Pool `us-east-1_emulate`, public app client `emulateclient`, and Identity Pool `us-east-1:00000000-0000-4000-8000-000000000001` are created without users. Seed a confirmed account for the example above:
@@ -1909,9 +1982,7 @@ Identity Pools support `GetId` and `GetCredentialsForIdentity`. Supply the ID to
 SRP, MFA, external identity providers, Lambda triggers, pool/client management APIs, `ListUsers` filters, and Identity Pool role selection are not simulated. Administrative requests follow the AWS emulator's permissive credential behavior: SigV4 signatures and IAM policies are not evaluated. Identity Pool credentials are generated test credentials, without role or policy evaluation.
 
 ### STS
-
 All operations via `POST /sts/` with `Action` parameter:
-
 - `GetCallerIdentity`, `AssumeRole`, `AssumeRoleWithWebIdentity`
 
 `AssumeRoleWithWebIdentity` exchanges an OpenID Connect ID token for temporary credentials. The request needs no signature or `Authorization` header, so `STSClient` works with the `/sts` endpoint and no credentials. The role must exist: seed it with `aws.iam.roles` or create it with `CreateRole`. An unknown role ARN returns `AccessDenied` (403). The token's `iss`, `sub`, and `aud` claims become `Provider`, `SubjectFromWebIdentityToken`, and `Audience`. A token that is not a JWT returns `InvalidIdentityToken`, and a token whose `exp` has passed returns `ExpiredToken`. With `ProviderId`, the token is treated as an opaque OAuth 2.0 access token. `DurationSeconds` defaults to 3600 and accepts 900 through 43200. Token signatures, IAM OIDC providers, role trust policies, session policies, and the role's maximum session duration are not evaluated.
@@ -1944,47 +2015,60 @@ Create a catch-all route that serves emulator traffic:
 
 ```typescript
 // app/emulate/[...path]/route.ts
-import { createEmulateHandler } from "@emulators/adapter-next";
-import * as github from "@emulators/github";
-import * as google from "@emulators/google";
+import { createEmulateHandler } from '@emulators/adapter-next'
+import * as github from '@emulators/github'
+import * as google from '@emulators/google'
 
 export const { GET, POST, PUT, PATCH, DELETE } = createEmulateHandler({
   services: {
     github: {
       emulator: github,
       seed: {
-        users: [{ login: "octocat", name: "The Octocat" }],
-        repos: [{ owner: "octocat", name: "hello-world", auto_init: true }],
+        users: [{ login: 'octocat', name: 'The Octocat' }],
+        repos: [{ owner: 'octocat', name: 'hello-world', auto_init: true }],
       },
     },
     google: {
       emulator: google,
       seed: {
-        users: [{ email: "test@example.com", name: "Test User" }],
+        users: [{ email: 'test@example.com', name: 'Test User' }],
       },
     },
   },
-});
+})
 ```
 
 GitHub App seeds may omit `private_key`. Retain the handler to call server-only `generatedSecrets()`; explicit keys are excluded. Persisted snapshots contain generated keys, so keep the backend private.
+
+### Accept any token
+
+An embedded emulator knows only the tokens in its seed, so a request with any other bearer token gets no user. Set `fallbackUser` on a service to treat every unknown token as that user, the way the CLI does:
+
+```typescript
+github: {
+  emulator: github,
+  fallbackUser: { login: 'octocat', id: 1, scopes: ['repo', 'user'] },
+},
+```
 
 ### Auth.js / NextAuth configuration
 
 Point your provider at the emulator paths on the same origin:
 
 ```typescript
-import GitHub from "next-auth/providers/github";
+import GitHub from 'next-auth/providers/github'
 
-const baseUrl = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000";
+const baseUrl = process.env.VERCEL_URL
+  ? `https://${process.env.VERCEL_URL}`
+  : 'http://localhost:3000'
 
 GitHub({
-  clientId: "any-value",
-  clientSecret: "any-value",
+  clientId: 'any-value',
+  clientSecret: 'any-value',
   authorization: { url: `${baseUrl}/emulate/github/login/oauth/authorize` },
   token: { url: `${baseUrl}/emulate/github/login/oauth/access_token` },
   userinfo: { url: `${baseUrl}/emulate/github/user` },
-});
+})
 ```
 
 No `oauth_apps` need to be seeded. When none are configured, the emulator skips `client_id`, `client_secret`, and `redirect_uri` validation.
@@ -1995,17 +2079,17 @@ Emulator UI pages use bundled fonts. Wrap your Next.js config to include them in
 
 ```typescript
 // next.config.mjs
-import { withEmulate } from "@emulators/adapter-next";
+import { withEmulate } from '@emulators/adapter-next'
 
 export default withEmulate({
   // your normal Next.js config
-});
+})
 ```
 
 If you mount the catch-all at a custom path, pass the matching prefix:
 
 ```typescript
-export default withEmulate(nextConfig, { routePrefix: "/api/emulate" });
+export default withEmulate(nextConfig, { routePrefix: '/api/emulate' })
 ```
 
 ### Persistence
@@ -2013,22 +2097,18 @@ export default withEmulate(nextConfig, { routePrefix: "/api/emulate" });
 By default, emulator state is in-memory and resets on every cold start. To persist state across restarts, pass a `persistence` adapter:
 
 ```typescript
-import { createEmulateHandler } from "@emulators/adapter-next";
-import * as github from "@emulators/github";
+import { createEmulateHandler } from '@emulators/adapter-next'
+import * as github from '@emulators/github'
 
 const kvAdapter = {
-  async load() {
-    return await kv.get("emulate-state");
-  },
-  async save(data: string) {
-    await kv.set("emulate-state", data);
-  },
-};
+  async load() { return await kv.get('emulate-state') },
+  async save(data: string) { await kv.set('emulate-state', data) },
+}
 
 export const { GET, POST, PUT, PATCH, DELETE } = createEmulateHandler({
   services: { github: { emulator: github } },
   persistence: kvAdapter,
-});
+})
 ```
 
 For local development, `@emulators/core` ships `filePersistence`:
@@ -2040,7 +2120,7 @@ import { filePersistence } from '@emulators/core'
 persistence: filePersistence('.emulate/state.json'),
 ```
 
-The persistence adapter loads on cold start and saves after mutations. Generated identities also require atomic create-or-read `initialize`; see `@emulators/core`.
+The persistence adapter loads on cold start and saves after any request that changes state. Generated identities also require atomic create-or-read `initialize`; see `@emulators/core`.
 
 ## Nuxt Integration
 
@@ -2060,29 +2140,27 @@ Create a named catch-all route that serves emulator traffic:
 
 ```typescript
 // server/routes/emulate/[...path].ts
-import { createEmulateHandler } from "@emulators/adapter-nuxt";
-import * as github from "@emulators/github";
-import * as google from "@emulators/google";
+import { createEmulateHandler } from '@emulators/adapter-nuxt'
+import * as github from '@emulators/github'
+import * as google from '@emulators/google'
 
-export default defineEventHandler(
-  createEmulateHandler({
-    services: {
-      github: {
-        emulator: github,
-        seed: {
-          users: [{ login: "octocat", name: "The Octocat" }],
-          repos: [{ owner: "octocat", name: "hello-world", auto_init: true }],
-        },
-      },
-      google: {
-        emulator: google,
-        seed: {
-          users: [{ email: "test@example.com", name: "Test User" }],
-        },
+export default defineEventHandler(createEmulateHandler({
+  services: {
+    github: {
+      emulator: github,
+      seed: {
+        users: [{ login: 'octocat', name: 'The Octocat' }],
+        repos: [{ owner: 'octocat', name: 'hello-world', auto_init: true }],
       },
     },
-  }),
-);
+    google: {
+      emulator: google,
+      seed: {
+        users: [{ email: 'test@example.com', name: 'Test User' }],
+      },
+    },
+  },
+}))
 ```
 
 GitHub App seeds may omit `private_key`. Retain the handler to call server-only `generatedSecrets()`; explicit keys are excluded. Persisted snapshots contain generated keys, so keep the backend private.
@@ -2093,13 +2171,11 @@ Emulator UI pages use bundled fonts. Wrap your Nuxt config so Nitro traces the c
 
 ```typescript
 // nuxt.config.ts
-import { withEmulate } from "@emulators/adapter-nuxt";
+import { withEmulate } from '@emulators/adapter-nuxt'
 
-export default defineNuxtConfig(
-  withEmulate({
-    // your normal Nuxt config
-  }),
-);
+export default defineNuxtConfig(withEmulate({
+  // your normal Nuxt config
+}))
 ```
 
 ### OAuth configuration
@@ -2107,15 +2183,15 @@ export default defineNuxtConfig(
 Point your OAuth provider at the emulator paths on the same origin:
 
 ```typescript
-const baseUrl = process.env.NUXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+const baseUrl = process.env.NUXT_PUBLIC_SITE_URL ?? 'http://localhost:3000'
 
 export const githubOAuth = {
-  clientId: "any-value",
-  clientSecret: "any-value",
+  clientId: 'any-value',
+  clientSecret: 'any-value',
   authorizationUrl: `${baseUrl}/emulate/github/login/oauth/authorize`,
   tokenUrl: `${baseUrl}/emulate/github/login/oauth/access_token`,
   userInfoUrl: `${baseUrl}/emulate/github/user`,
-};
+}
 ```
 
 No `oauth_apps` need to be seeded. When none are configured, the emulator skips `client_id`, `client_secret`, and `redirect_uri` validation.
@@ -2125,27 +2201,21 @@ No `oauth_apps` need to be seeded. When none are configured, the emulator skips 
 By default, emulator state is in-memory and resets on every cold start. To persist state across restarts, pass a `persistence` adapter:
 
 ```typescript
-import { createEmulateHandler } from "@emulators/adapter-nuxt";
-import * as github from "@emulators/github";
+import { createEmulateHandler } from '@emulators/adapter-nuxt'
+import * as github from '@emulators/github'
 
 const storageAdapter = {
-  async load() {
-    return await useStorage("emulate").getItem<string>("state");
-  },
-  async save(data: string) {
-    await useStorage("emulate").setItem("state", data);
-  },
-};
+  async load() { return await useStorage('emulate').getItem<string>('state') },
+  async save(data: string) { await useStorage('emulate').setItem('state', data) },
+}
 
-export default defineEventHandler(
-  createEmulateHandler({
-    services: { github: { emulator: github } },
-    persistence: storageAdapter,
-  }),
-);
+export default defineEventHandler(createEmulateHandler({
+  services: { github: { emulator: github } },
+  persistence: storageAdapter,
+}))
 ```
 
-The persistence adapter loads on cold start and saves after mutations. Generated identities also require atomic create-or-read `initialize`; see `@emulators/core`.
+The persistence adapter loads on cold start and saves after any request that changes state. Generated identities also require atomic create-or-read `initialize`; see `@emulators/core`.
 
 ## Architecture
 
@@ -2163,6 +2233,7 @@ packages/
     linear/         # Linear GraphQL API, OAuth, webhooks
     twilio/         # Twilio Messaging, Verify, Voice, webhooks
     ai/             # OpenAI Responses, Chat Completions, and Anthropic Messages
+    webauthn/       # WebAuthn relying party and virtual authenticator
     telegram/       # Telegram Bot API (via telegram-bot-test-server)
     workos/         # WorkOS API (via @workos/emulate)
     apple/          # Apple Sign In / OIDC
@@ -2188,7 +2259,7 @@ Tokens are configured in the seed config and map to users. Pass them as `Authori
 
 **Google**: Standard OAuth 2.0 authorization code flow with RS256-signed OIDC ID tokens. The discovery document advertises RS256 and `/oauth2/v3/certs` returns the RSA public key used to verify issued tokens. Configure clients in the seed config.
 
-**Slack**: All Web API endpoints require `Authorization: Bearer <token>`. Seeded OAuth apps create local installation records, and OAuth v2 flow with user picker UI creates scoped bot tokens. Optional strict scope mode returns `missing_scope` when a token lacks a required method scope.
+**Slack**: Slack accepts the token as an `Authorization: Bearer <token>` header, or as a `token` parameter in an `application/x-www-form-urlencoded` request body. Slack does not accept a token in the query string, and a JSON request must send it in the header. For compatibility, the emulator also accepts a `token` argument for `auth.revoke` and `apps.uninstall` in a JSON body or the query string. Seeded OAuth apps create local installation records, and OAuth v2 flow with user picker UI creates scoped bot tokens. Optional strict scope mode returns `missing_scope` when a token lacks a required method scope.
 
 **Linear**: GraphQL accepts `Authorization: Bearer <token>` or a bare personal API key value. Seeded Linear tokens map to users or app actors, OAuth apps support local authorization code and client credentials flows, and optional strict scope mode checks supported GraphQL operations.
 

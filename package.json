@@ -1,6 +1,6 @@
 {
   "name": "emulate",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Local drop-in replacement services for CI and no-network sandboxes",
   "license": "Apache-2.0",
   "type": "module",
@@ -27,5 +27,5 @@
     "ws": "^8.22.0",
     "yaml": "^2"
   },
-  "emulateSourceSha": "77c4cec4e4ffba489cf0e3acd2f21436a9750c83"
+  "emulateSourceSha": "c1033f05e052ad8c13070e4ffeef3d4c25039700"
 }

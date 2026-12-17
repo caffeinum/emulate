@@ -1,13 +1,18 @@
 import {
   jwtVerify
 } from "./chunk-U6ISZSHV.js";
-import "./chunk-PZ5AY32C.js";
+import "./chunk-G3PMV62Z.js";
 
 // ../@emulators/core/dist/index.js
 import { lookup } from "dns/promises";
 import { connect, isIP } from "net";
 import { createServer as createNodeServer } from "http";
+import { createHash } from "crypto";
 import { createHmac } from "crypto";
+import { lookup as lookup2 } from "dns/promises";
+import { request as httpRequest } from "http";
+import { request as httpsRequest } from "https";
+import { isIP as isIP2 } from "net";
 import { createPublicKey } from "crypto";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
@@ -38,8 +43,10 @@ function deserializeValue(value) {
   return value;
 }
 var Collection = class {
-  constructor(indexFields = []) {
+  constructor(indexFields = [], onWrite = () => {
+  }) {
     this.indexFields = indexFields;
+    this.onWrite = onWrite;
     this.fieldNames = indexFields.map(String).sort();
     for (const field of indexFields) {
       this.indexes.set(String(field), /* @__PURE__ */ new Map());
@@ -67,7 +74,10 @@ var Collection = class {
       if (value === void 0 || value === null) continue;
       const indexMap = this.indexes.get(String(field));
       const key = String(value);
-      indexMap.get(key)?.delete(item.id);
+      const ids = indexMap.get(key);
+      if (!ids) continue;
+      ids.delete(item.id);
+      if (ids.size === 0) indexMap.delete(key);
     }
   }
   insert(data) {
@@ -85,6 +95,7 @@ var Collection = class {
     };
     this.items.set(id, item);
     this.addToIndex(item);
+    this.onWrite();
     return item;
   }
   get(id) {
@@ -113,13 +124,16 @@ var Collection = class {
     };
     this.items.set(id, updated);
     this.addToIndex(updated);
+    this.onWrite();
     return updated;
   }
   delete(id) {
     const existing = this.items.get(id);
     if (!existing) return false;
     this.removeFromIndex(existing);
-    return this.items.delete(id);
+    const deleted = this.items.delete(id);
+    if (deleted) this.onWrite();
+    return deleted;
   }
   all() {
     return Array.from(this.items.values());
@@ -156,6 +170,27 @@ var Collection = class {
       indexMap.clear();
     }
     this.autoId = 1;
+    this.onWrite();
+  }
+  /**
+   * Deletes the oldest items beyond `max`, where oldest means inserted first, and
+   * drops index buckets that end up empty. Returns how many items were deleted.
+   */
+  trim(max) {
+    if (!Number.isFinite(max) || max < 0) throw new RangeError("trim: max must be a non-negative number");
+    const excess = this.items.size - Math.floor(max);
+    if (excess <= 0) return 0;
+    let removed = 0;
+    for (const id of this.items.keys()) {
+      if (removed >= excess) break;
+      const item = this.items.get(id);
+      if (!item) continue;
+      this.removeFromIndex(item);
+      this.items.delete(id);
+      removed += 1;
+    }
+    if (removed > 0) this.onWrite();
+    return removed;
   }
   snapshot() {
     return {
@@ -176,6 +211,68 @@ var Collection = class {
 var Store = class {
   collections = /* @__PURE__ */ new Map();
   _data = /* @__PURE__ */ new Map();
+  writeCount = 0;
+  trackedContainers = /* @__PURE__ */ new WeakSet();
+  _generation = 0;
+  resetListeners = /* @__PURE__ */ new Set();
+  backgroundWriteListeners = /* @__PURE__ */ new Set();
+  /** Counts every write: collection writes, `setData`, resets, restores, and changes to tracked Maps and Sets. */
+  get writes() {
+    return this.writeCount;
+  }
+  /** Monotonic counter incremented on reset and restore, excluded from snapshots. */
+  get generation() {
+    return this._generation;
+  }
+  /**
+   * Runs `listener` each time `reset()` or `restore()` replaces the store's state, after the new
+   * state is in place. Plugins use it to cancel background work that belongs to the old state.
+   * Returns a function that removes the listener.
+   *
+   * Every listener runs even when an earlier one throws. Listener errors are rethrown once all
+   * listeners have run, unless `restore()` itself failed, in which case its error wins.
+   */
+  onReset(listener) {
+    this.resetListeners.add(listener);
+    return () => {
+      this.resetListeners.delete(listener);
+    };
+  }
+  /**
+   * Runs `listener` each time a plugin reports, through `backgroundWriteSettled()`, that work it
+   * started outside request handling has finished writing. Hosts use it to persist writes that
+   * land after the request that scheduled them was answered. Returns a function that removes it.
+   */
+  onBackgroundWrite(listener) {
+    this.backgroundWriteListeners.add(listener);
+    return () => {
+      this.backgroundWriteListeners.delete(listener);
+    };
+  }
+  /** Reports that background work settled, so hosts can save any writes it made. Listener errors are ignored. */
+  backgroundWriteSettled() {
+    for (const listener of [...this.backgroundWriteListeners]) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  }
+  /** Runs every reset listener in isolation and returns the errors they threw. */
+  runResetListeners() {
+    const errors = [];
+    for (const listener of [...this.resetListeners]) {
+      try {
+        listener();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    return errors;
+  }
+  notifyReset() {
+    throwListenerErrors(this.runResetListeners());
+  }
   collection(name, indexFields = []) {
     const existing = this.collections.get(name);
     if (existing) {
@@ -189,7 +286,9 @@ var Store = class {
       }
       return existing;
     }
-    const col = new Collection(indexFields);
+    const col = new Collection(indexFields, () => {
+      this.writeCount++;
+    });
     this.collections.set(name, col);
     return col;
   }
@@ -197,13 +296,42 @@ var Store = class {
     return this._data.get(key);
   }
   setData(key, value) {
+    if (!this._data.has(key) || this._data.get(key) !== value) this.writeCount++;
     this._data.set(key, value);
+    this.track(value);
+  }
+  /** Counts changes to a Map or Set as store writes; other values are returned untouched. */
+  track(container) {
+    if (!(container instanceof Map || container instanceof Set) || this.trackedContainers.has(container)) {
+      return container;
+    }
+    this.trackedContainers.add(container);
+    const changes = {
+      set: (key, value) => !container.has(key) || container.get(key) !== value,
+      add: (value) => !container.has(value),
+      delete: (key) => container.has(key),
+      clear: () => container.size > 0
+    };
+    const methods = container;
+    for (const name of container instanceof Map ? ["set", "delete", "clear"] : ["add", "delete", "clear"]) {
+      const original = methods[name];
+      Object.defineProperty(container, name, {
+        value: (...args) => {
+          if (changes[name](...args)) this.writeCount++;
+          return original.apply(container, args);
+        }
+      });
+    }
+    return container;
   }
   reset() {
+    this._generation += 1;
     for (const collection of this.collections.values()) {
       collection.clear();
     }
     this._data.clear();
+    this.writeCount++;
+    this.notifyReset();
   }
   snapshot() {
     const collections = {};
@@ -217,23 +345,41 @@ var Store = class {
     return { collections, data };
   }
   restore(snap) {
-    const snapshotNames = new Set(Object.keys(snap.collections));
-    for (const name of this.collections.keys()) {
-      if (!snapshotNames.has(name)) {
-        this.collections.delete(name);
+    this._generation += 1;
+    let restoreFailed = false;
+    let restoreError;
+    try {
+      const snapshotNames = new Set(Object.keys(snap.collections));
+      for (const name of this.collections.keys()) {
+        if (!snapshotNames.has(name)) {
+          this.collections.delete(name);
+        }
       }
+      for (const [name, colSnap] of Object.entries(snap.collections)) {
+        const indexFields = colSnap.indexFields;
+        const col = this.collection(name, indexFields);
+        col.restore(colSnap);
+      }
+      this._data.clear();
+      for (const [key, value] of Object.entries(snap.data)) {
+        const restored = deserializeValue(value);
+        this._data.set(key, restored);
+        this.track(restored);
+      }
+      this.writeCount++;
+    } catch (err) {
+      restoreFailed = true;
+      restoreError = err;
     }
-    for (const [name, colSnap] of Object.entries(snap.collections)) {
-      const indexFields = colSnap.indexFields;
-      const col = this.collection(name, indexFields);
-      col.restore(colSnap);
-    }
-    this._data.clear();
-    for (const [key, value] of Object.entries(snap.data)) {
-      this._data.set(key, deserializeValue(value));
-    }
+    const listenerErrors = this.runResetListeners();
+    if (restoreFailed) throw restoreError;
+    throwListenerErrors(listenerErrors);
   }
 };
+function throwListenerErrors(errors) {
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, `${errors.length} store reset listeners failed`);
+}
 var HonoRequest = class {
   constructor(request, params, strictJson = false) {
     this.params = params;
@@ -300,9 +446,11 @@ var HonoRequest = class {
     return {};
   }
 };
+var RENDERS_AS_PAGE = /html|xml|xsl|rdf|svg/i;
 var Context = class {
-  constructor(request, params, notFoundHandler, strictJson = false) {
+  constructor(request, params, notFoundHandler, strictJson = false, stripHeadBody = true) {
     this.notFoundHandler = notFoundHandler;
+    this.stripHeadBody = stripHeadBody;
     this.req = new HonoRequest(request, params, strictJson);
   }
   req;
@@ -337,6 +485,17 @@ var Context = class {
   body(body, status, headers) {
     return this.response(body, status, headers);
   }
+  /**
+   * Sends bytes a caller uploaded. Browsers may not sniff the type, and types that render as a page
+   * are sandboxed, so an uploaded file cannot run script in the origin that serves the emulator.
+   */
+  file(body, contentType, headers) {
+    const merged = new Headers(headers);
+    if (contentType) merged.set("Content-Type", contentType);
+    merged.set("X-Content-Type-Options", "nosniff");
+    if (!contentType || RENDERS_AS_PAGE.test(contentType)) merged.set("Content-Security-Policy", "sandbox");
+    return this.response(body, 200, merged);
+  }
   redirect(location, status = 302) {
     return this.response(null, status, { Location: location });
   }
@@ -345,10 +504,14 @@ var Context = class {
   }
   finalize(response) {
     const applied = this.appliedHeaders.get(response) ?? 0;
-    if (applied === this.headerOperations.length) return response;
+    const merge = applied !== this.headerOperations.length;
+    const drop = this.stripHeadBody && this.req.method === "HEAD" && response.body !== null;
+    if (!merge && !drop) return response;
     const headers = new Headers(response.headers);
-    mergeHeaders(headers, this.headerOperations.slice(applied));
-    return new Response(response.body, {
+    if (merge) mergeHeaders(headers, this.headerOperations.slice(applied));
+    if (drop) void response.body.cancel().catch(() => {
+    });
+    return new Response(drop ? null : response.body, {
       status: response.status,
       statusText: response.statusText,
       headers
@@ -387,6 +550,10 @@ function renderApiError(err, c) {
     { message, documentation_url: c.get("docsUrl") ?? "https://emulate.dev" },
     errorStatus(err)
   );
+}
+var rawHeadApps = /* @__PURE__ */ new WeakSet();
+function preserveHeadBody(app) {
+  rawHeadApps.add(app);
 }
 var Hono = class {
   constructor(options = {}) {
@@ -467,7 +634,13 @@ Second registration:${source}`
     const path = url.pathname;
     const method = request.method.toUpperCase();
     const matched = this.match(method, path);
-    const context = new Context(request, matched.params, this.notFoundHandler, this.options.strictJson);
+    const context = new Context(
+      request,
+      matched.params,
+      this.notFoundHandler,
+      this.options.strictJson,
+      !rawHeadApps.has(this)
+    );
     try {
       const response = await this.dispatch(context, matched.handlers);
       return context.finalize(response ?? await this.notFoundHandler(context));
@@ -554,7 +727,7 @@ function serve(options) {
         return;
       }
       const message = err instanceof Error ? err.message : "Internal Server Error";
-      res.statusCode = err instanceof InvalidHostError ? 400 : 500;
+      res.statusCode = err instanceof BadRequestError ? 400 : 500;
       res.setHeader("Content-Type", "text/plain; charset=UTF-8");
       res.end(message);
     } finally {
@@ -565,6 +738,27 @@ function serve(options) {
     }
   });
   server.listen(port, options.hostname ?? "127.0.0.1");
+  const upgrade = options.upgrade;
+  const upgraded = /* @__PURE__ */ new Set();
+  server.on("upgrade", (request, socket, head2) => {
+    if (!upgrade) {
+      socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    upgraded.add(socket);
+    socket.once("close", () => upgraded.delete(socket));
+    try {
+      upgrade(request, socket, head2);
+    } catch {
+      socket.destroy();
+    }
+  });
+  const close = server.close.bind(server);
+  server.close = ((callback) => {
+    for (const socket of upgraded) socket.destroy();
+    upgraded.clear();
+    return close(callback);
+  });
   return server;
 }
 async function assertPortFree(hostname, port) {
@@ -680,7 +874,9 @@ function appendBodyValue(target, key, value) {
     target[key] = [existing, value];
   }
 }
-var InvalidHostError = class extends Error {
+var BadRequestError = class extends Error {
+};
+var InvalidHostError = class extends BadRequestError {
   constructor() {
     super("Invalid Host header");
   }
@@ -694,9 +890,25 @@ function hostAuthority(host) {
   }
   return host;
 }
+function requestUrl(rawTarget, host) {
+  if (!rawTarget.startsWith("/") || rawTarget.startsWith("//") || rawTarget.startsWith("/\\")) {
+    throw new BadRequestError("Invalid request target");
+  }
+  const base = new URL(`http://${host}`);
+  let url;
+  try {
+    url = new URL(rawTarget, base);
+  } catch {
+    throw new BadRequestError("Invalid request target");
+  }
+  if (url.origin !== base.origin) {
+    throw new BadRequestError("Invalid request target");
+  }
+  return url;
+}
 function nodeRequestToFetchRequest(req, signal) {
   const host = hostAuthority(req.headers.host ?? "localhost");
-  const url = new URL(req.url ?? "/", `http://${host}`);
+  const url = requestUrl(req.url ?? "/", host);
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (value == null) continue;
@@ -728,6 +940,8 @@ async function writeFetchResponse(res, response, headOnly, signal) {
   if (cookies && cookies.length > 0) {
     res.setHeader("Set-Cookie", cookies);
   }
+  if (headOnly && response.body) void response.body.cancel().catch(() => {
+  });
   if (headOnly || !response.body) {
     res.end();
     return;
@@ -794,7 +1008,364 @@ function writeChunk(res, chunk, signal) {
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
+var HANDSHAKE_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+var OPCODE = {
+  continuation: 0,
+  text: 1,
+  binary: 2,
+  close: 8,
+  ping: 9,
+  pong: 10
+};
+var CLOSE_NORMAL = 1e3;
+var CLOSE_PROTOCOL_ERROR = 1002;
+var CLOSE_UNSUPPORTED_DATA = 1003;
+var CLOSE_TOO_LARGE = 1009;
+var MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+var MAX_FRAGMENTS = 1024;
+var COMPACT_CHUNKS = 64;
+function headerValue(headers, name) {
+  const value = headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+function isWebSocketUpgrade(headers) {
+  const upgrade = headerValue(headers, "upgrade");
+  const key = headerValue(headers, "sec-websocket-key");
+  const version = headerValue(headers, "sec-websocket-version");
+  return upgrade?.toLowerCase() === "websocket" && typeof key === "string" && key.length > 0 && version === "13";
+}
+function acceptKey(key) {
+  return createHash("sha1").update(`${key}${HANDSHAKE_GUID}`).digest("base64");
+}
+function closePayload(code, reason) {
+  const text = Buffer.from(reason, "utf8");
+  const payload = Buffer.allocUnsafe(2 + text.length);
+  payload.writeUInt16BE(code, 0);
+  text.copy(payload, 2);
+  return payload;
+}
+function encodeFrame(opcode, payload) {
+  const length = payload.length;
+  const headerLength = length < 126 ? 2 : length < 65536 ? 4 : 10;
+  const frame = Buffer.allocUnsafe(headerLength + length);
+  frame[0] = 128 | opcode;
+  if (length < 126) {
+    frame[1] = length;
+  } else if (length < 65536) {
+    frame[1] = 126;
+    frame.writeUInt16BE(length, 2);
+  } else {
+    frame[1] = 127;
+    frame.writeBigUInt64BE(BigInt(length), 2);
+  }
+  payload.copy(frame, headerLength);
+  return frame;
+}
+function frameReader(handlers) {
+  let chunks = [];
+  let first = 0;
+  let offset = 0;
+  let buffered = 0;
+  let partial = [];
+  let partialBytes = 0;
+  let fragments = 0;
+  let inMessage = false;
+  let stopped = false;
+  const stop = (code) => {
+    if (stopped) return;
+    stopped = true;
+    handlers.end(code);
+  };
+  const peek = (length) => {
+    const out = Buffer.allocUnsafe(length);
+    let written = 0;
+    let index = first;
+    let at = offset;
+    while (written < length) {
+      const chunk = chunks[index];
+      const take = Math.min(chunk.length - at, length - written);
+      chunk.copy(out, written, at, at + take);
+      written += take;
+      at += take;
+      if (at === chunk.length) {
+        index += 1;
+        at = 0;
+      }
+    }
+    return out;
+  };
+  const read = (length) => {
+    const out = Buffer.allocUnsafe(length);
+    let written = 0;
+    while (written < length) {
+      const chunk = chunks[first];
+      const take = Math.min(chunk.length - offset, length - written);
+      chunk.copy(out, written, offset, offset + take);
+      written += take;
+      offset += take;
+      if (offset === chunk.length) {
+        first += 1;
+        offset = 0;
+      }
+    }
+    buffered -= length;
+    if (first >= COMPACT_CHUNKS) {
+      chunks = chunks.slice(first);
+      first = 0;
+    }
+    return out;
+  };
+  const consume = () => {
+    while (!stopped && buffered >= 2) {
+      const header = peek(2);
+      const lead = header[0];
+      const flags = header[1];
+      const fin = (lead & 128) !== 0;
+      const opcode = lead & 15;
+      let length = flags & 127;
+      let headerLength = 2;
+      if (length === 126) {
+        headerLength = 4;
+        if (buffered < headerLength) return;
+        length = peek(4).readUInt16BE(2);
+      } else if (length === 127) {
+        headerLength = 10;
+        if (buffered < headerLength) return;
+        const wide = peek(10).readBigUInt64BE(2);
+        if (wide > BigInt(MAX_MESSAGE_BYTES)) {
+          stop(CLOSE_TOO_LARGE);
+          return;
+        }
+        length = Number(wide);
+      }
+      if ((flags & 128) === 0) {
+        stop(CLOSE_PROTOCOL_ERROR);
+        return;
+      }
+      if (length > MAX_MESSAGE_BYTES) {
+        stop(CLOSE_TOO_LARGE);
+        return;
+      }
+      if (buffered < headerLength + 4 + length) return;
+      read(headerLength);
+      const mask = read(4);
+      const payload = read(length);
+      for (let index = 0; index < payload.length; index += 1)
+        payload[index] = payload[index] ^ mask[index % 4];
+      if (opcode === OPCODE.close) {
+        stop(payload.length >= 2 ? payload.readUInt16BE(0) : CLOSE_NORMAL);
+        return;
+      }
+      if (opcode === OPCODE.ping) {
+        handlers.write(OPCODE.pong, payload);
+        continue;
+      }
+      if (opcode === OPCODE.pong) continue;
+      if (opcode === OPCODE.binary) {
+        stop(CLOSE_UNSUPPORTED_DATA);
+        return;
+      }
+      if (opcode === OPCODE.text) {
+        if (inMessage) {
+          stop(CLOSE_PROTOCOL_ERROR);
+          return;
+        }
+        inMessage = true;
+        partial = [];
+        partialBytes = 0;
+        fragments = 0;
+      } else if (opcode !== OPCODE.continuation) {
+        stop(CLOSE_PROTOCOL_ERROR);
+        return;
+      } else if (!inMessage) {
+        stop(CLOSE_PROTOCOL_ERROR);
+        return;
+      }
+      fragments += 1;
+      if (fragments > MAX_FRAGMENTS) {
+        stop(CLOSE_TOO_LARGE);
+        return;
+      }
+      partial.push(payload);
+      partialBytes += payload.length;
+      if (partialBytes > MAX_MESSAGE_BYTES) {
+        stop(CLOSE_TOO_LARGE);
+        return;
+      }
+      if (!fin) continue;
+      const whole = partial.length === 1 ? partial[0] : Buffer.concat(partial, partialBytes);
+      partial = [];
+      partialBytes = 0;
+      fragments = 0;
+      inMessage = false;
+      handlers.message(whole.toString("utf8"));
+    }
+  };
+  return {
+    push(chunk) {
+      chunks.push(chunk);
+      buffered += chunk.length;
+      consume();
+    }
+  };
+}
+function acceptWebSocket(request, socket, head2) {
+  const key = headerValue(request.headers, "sec-websocket-key");
+  if (key === void 0 || !isWebSocketUpgrade(request.headers)) return void 0;
+  const messages = [];
+  const closes = [];
+  const early = [];
+  let open2 = true;
+  const write = (opcode, payload) => {
+    if (open2) socket.write(encodeFrame(opcode, payload));
+  };
+  const end = (code) => {
+    if (!open2) return;
+    write(OPCODE.close, closePayload(code, ""));
+    open2 = false;
+    for (const handler of closes) handler();
+    socket.end();
+  };
+  socket.on("error", () => end(CLOSE_NORMAL));
+  socket.on("close", () => end(CLOSE_NORMAL));
+  socket.on("end", () => end(CLOSE_NORMAL));
+  const reader = frameReader({
+    write,
+    end,
+    message(text) {
+      if (messages.length === 0) {
+        early.push(text);
+        return;
+      }
+      for (const handler of messages) handler(text);
+    }
+  });
+  socket.write(
+    [
+      "HTTP/1.1 101 Switching Protocols",
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Accept: ${acceptKey(key)}`,
+      "",
+      ""
+    ].join("\r\n")
+  );
+  socket.on("data", (chunk) => reader.push(chunk));
+  if (head2 !== void 0 && head2.length > 0) reader.push(head2);
+  return {
+    get open() {
+      return open2;
+    },
+    send(text) {
+      write(OPCODE.text, Buffer.from(text, "utf8"));
+    },
+    close(code = CLOSE_NORMAL, reason = "") {
+      if (!open2) return;
+      write(OPCODE.close, closePayload(code, reason));
+      open2 = false;
+      for (const handler of closes) handler();
+      socket.end();
+    },
+    onMessage(handler) {
+      messages.push(handler);
+      while (early.length > 0) handler(early.shift());
+    },
+    onClose(handler) {
+      closes.push(handler);
+    }
+  };
+}
 var MAX_DELIVERIES = 1e3;
+var MAX_REDIRECTS = 20;
+var DELIVERY_TIMEOUT_MS = 1e4;
+function bareHostname(hostname) {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, "");
+}
+function isLocalhostName(hostname) {
+  const host = bareHostname(hostname).replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost");
+}
+var LOOPBACK_ADDRESSES = [
+  { address: "127.0.0.1", family: 4 },
+  { address: "::1", family: 6 }
+];
+var resolveWithDns = async (hostname) => {
+  const host = bareHostname(hostname);
+  const family = isIP2(host);
+  if (family !== 0) return [{ address: host, family }];
+  if (isLocalhostName(host)) return LOOPBACK_ADDRESSES.map((entry) => ({ ...entry }));
+  const resolved = await lookup2(host, { all: true });
+  return resolved.map((entry) => ({ address: entry.address, family: entry.family }));
+};
+var sendPinnedRequest = (request) => new Promise((resolve, reject) => {
+  const send = request.url.protocol === "https:" ? httpsRequest : httpRequest;
+  const hostname = bareHostname(request.url.hostname);
+  const pinned = request.address;
+  const pinnedLookup = (_host, options, callback) => {
+    if (options.all) callback(null, [{ address: pinned.address, family: pinned.family }]);
+    else callback(null, pinned.address, pinned.family);
+  };
+  const headers = { ...request.headers };
+  if (request.body !== void 0 && !Object.keys(headers).some((name) => name.toLowerCase() === "content-length")) {
+    headers["Content-Length"] = String(Buffer.byteLength(request.body));
+  }
+  const req = send(
+    {
+      protocol: request.url.protocol,
+      hostname,
+      port: request.url.port ? Number(request.url.port) : void 0,
+      path: `${request.url.pathname}${request.url.search}`,
+      method: request.method,
+      headers,
+      lookup: pinnedLookup,
+      // A one-off agent opens a fresh socket for this attempt, so the pinned lookup always runs.
+      agent: false,
+      signal: request.signal,
+      ...request.url.protocol === "https:" && isIP2(hostname) === 0 ? { servername: hostname } : {}
+    },
+    (response) => {
+      response.resume();
+      const status = response.statusCode ?? 0;
+      const location = response.headers.location;
+      resolve({
+        status,
+        ok: status >= 200 && status < 300,
+        ...location ? { location } : {}
+      });
+    }
+  );
+  req.once("error", reject);
+  req.end(request.body);
+});
+function isRedirectStatus(status) {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+async function sendToValidatedAddress(transport, request, addresses) {
+  let lastError;
+  for (const address of addresses) {
+    try {
+      return await transport({ ...request, address });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`no reachable address for ${request.url.hostname}`);
+}
+async function resolveWithinSignal(lookup3, signal) {
+  const reason = () => signal.reason instanceof Error ? signal.reason : new Error("The callback address lookup was aborted.");
+  if (signal.aborted) throw reason();
+  let onAbort = () => {
+  };
+  const aborted = new Promise((_resolve, reject) => {
+    onAbort = () => reject(reason());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([lookup3, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
 function githubHeaders({ event, body, subscription, deliveryId }) {
   const headers = {
     "Content-Type": "application/json",
@@ -852,7 +1423,7 @@ var WebhookDispatcher = class {
     Object.assign(sub, data);
     return sub;
   }
-  async dispatch(event, action, payload, owner, repo) {
+  async dispatch(event, action, payload, owner, repo, options = {}) {
     const matchingSubs = this.subscriptions.filter((s) => {
       if (!s.active) return false;
       if (s.owner !== owner) return false;
@@ -864,7 +1435,7 @@ var WebhookDispatcher = class {
       return event === "ping" || s.events.includes("*") || s.events.includes(event);
     });
     for (const sub of matchingSubs) {
-      await this.deliver(sub, event, action, payload);
+      await this.deliver(sub, event, action, payload, options);
     }
   }
   async redeliver(deliveryId, options = {}) {
@@ -872,14 +1443,18 @@ var WebhookDispatcher = class {
     if (!original) return void 0;
     const sub = this.getSubscription(original.hook_id);
     if (!sub?.active) return void 0;
+    const policy = original.redirect ?? sub.redirect;
     return this.deliver(sub, original.event, original.action, original.payload, {
       headers: options.headers,
       redelivery_of: original.id,
-      redelivery_count: (original.redelivery_count ?? 0) + 1
+      redelivery_count: (original.redelivery_count ?? 0) + 1,
+      ...policy ? { redirect: policy } : {}
     });
   }
   async deliver(sub, event, action, payload, options = {}) {
     const body = JSON.stringify(payload);
+    if (options.redirect) sub.redirect = options.redirect;
+    const redirect = options.redirect ?? sub.redirect ?? "follow";
     const delivery = {
       id: this.deliveryIdCounter++,
       hook_id: sub.id,
@@ -890,7 +1465,8 @@ var WebhookDispatcher = class {
       delivered_at: (/* @__PURE__ */ new Date()).toISOString(),
       duration: null,
       success: false,
-      ...options.redelivery_of !== void 0 ? { redelivery_of: options.redelivery_of, redelivery_count: options.redelivery_count } : {}
+      ...options.redelivery_of !== void 0 ? { redelivery_of: options.redelivery_of, redelivery_count: options.redelivery_count } : {},
+      ...redirect === "manual" ? { redirect } : {}
     };
     this.deliveries.push(delivery);
     if (this.deliveries.length > MAX_DELIVERIES) {
@@ -902,12 +1478,7 @@ var WebhookDispatcher = class {
         ...options.headers
       };
       const start = Date.now();
-      const response = await fetch(sub.url, {
-        method: "POST",
-        headers,
-        body,
-        signal: this.options.signal ? AbortSignal.any([this.options.signal, AbortSignal.timeout(1e4)]) : AbortSignal.timeout(1e4)
-      });
+      const response = sub.egress ? await this.deliverPinned(sub, sub.egress, headers, body, redirect) : await this.deliverFetched(sub, headers, body, redirect);
       delivery.duration = Date.now() - start;
       delivery.status_code = response.status;
       delivery.success = response.ok;
@@ -916,6 +1487,100 @@ var WebhookDispatcher = class {
       delivery.success = false;
     }
     return delivery;
+  }
+  deliverySignal(timeoutMs = DELIVERY_TIMEOUT_MS) {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    return this.options.signal ? AbortSignal.any([this.options.signal, timeout]) : timeout;
+  }
+  async resolveAddresses(hostname) {
+    const resolve = this.options.resolver ?? resolveWithDns;
+    const addresses = await resolve(hostname);
+    if (addresses.length === 0) throw new Error(`no address for ${hostname}`);
+    return addresses;
+  }
+  /**
+   * Reports the first resolved address the policy refuses, so a caller can turn away a request URL before it is
+   * stored. An unresolvable or abandoned name is left to the delivery attempt, which refuses to connect without
+   * an address.
+   */
+  async findBlockedAddress(url, policy, signal) {
+    let addresses;
+    try {
+      const lookup3 = this.resolveAddresses(url.hostname);
+      addresses = signal ? await resolveWithinSignal(lookup3, signal) : await lookup3;
+    } catch {
+      return void 0;
+    }
+    return addresses.find((resolved) => !policy.allowsAddress(url, resolved.address))?.address;
+  }
+  /**
+   * Delivers one request to an address the policy approves without registering a subscription. The hostname is
+   * resolved per attempt, every resolved address is checked, and the connection is pinned to an accepted address.
+   */
+  async sendPinned(options) {
+    const transport = this.options.transport ?? sendPinnedRequest;
+    const signal = this.deliverySignal(options.timeoutMs);
+    const redirect = options.redirect ?? "follow";
+    let target = options.url;
+    let method = options.method ?? "POST";
+    let body = options.body;
+    for (let hop = 0; ; hop++) {
+      const addresses = await resolveWithinSignal(this.resolveAddresses(target.hostname), signal);
+      const refused = addresses.find((address) => !options.policy.allowsAddress(target, address.address));
+      if (refused) throw new Error(`blocked egress address for ${target.hostname}`);
+      const response = await sendToValidatedAddress(
+        transport,
+        { url: target, method, headers: options.headers, body, signal },
+        addresses
+      );
+      if (redirect !== "follow" || !isRedirectStatus(response.status) || !response.location) return response;
+      if (hop >= MAX_REDIRECTS) throw new Error(`redirect limit reached for ${options.url.hostname}`);
+      target = new URL(response.location, target);
+      if (response.status === 303 || (response.status === 301 || response.status === 302) && method !== "GET") {
+        method = "GET";
+        body = void 0;
+      }
+    }
+  }
+  async deliverFetched(sub, headers, body, redirect) {
+    const response = await fetch(sub.url, {
+      method: "POST",
+      headers,
+      body,
+      redirect,
+      signal: this.deliverySignal()
+    });
+    return { status: response.status, ok: response.ok };
+  }
+  /**
+   * Every attempt resolves the hostname again and checks every resolved address before the connection opens, then
+   * connects to one of those accepted addresses, trying the next one when a connection fails. Redirects are
+   * followed here rather than inside the transport, so a followed hop is validated the same way, and a redelivery
+   * repeats the whole check.
+   */
+  async deliverPinned(sub, policy, headers, body, redirect) {
+    const transport = this.options.transport ?? sendPinnedRequest;
+    const signal = this.deliverySignal();
+    let target = new URL(sub.url);
+    let method = "POST";
+    let payload = body;
+    for (let hop = 0; ; hop++) {
+      const addresses = await this.resolveAddresses(target.hostname);
+      const refused = addresses.find((address) => !policy.allowsAddress(target, address.address));
+      if (refused) throw new Error(`blocked egress address for ${target.hostname}`);
+      const response = await sendToValidatedAddress(
+        transport,
+        { url: target, method, headers, body: payload, signal },
+        addresses
+      );
+      if (redirect !== "follow" || !isRedirectStatus(response.status) || !response.location) return response;
+      if (hop >= MAX_REDIRECTS) throw new Error(`redirect limit reached for ${sub.url}`);
+      target = new URL(response.location, target);
+      if (response.status === 303 || (response.status === 301 || response.status === 302) && method !== "GET") {
+        method = "GET";
+        payload = void 0;
+      }
+    }
   }
   getDeliveries(hookId) {
     if (hookId !== void 0) {
@@ -984,11 +1649,11 @@ function restoreTokenMap(tokenMap, tokens) {
     });
   }
 }
-function authMiddleware(tokens, appKeyResolver, fallbackUser) {
+function authMiddleware(tokens, appKeyResolver, fallbackUser, readRequestToken) {
   return async (c, next) => {
     const authHeader = c.req.header("Authorization");
-    if (authHeader) {
-      const token = authHeader.replace(/^(Bearer|token)\s+/i, "").trim();
+    const token = authHeader ? authHeader.replace(/^(Bearer|token)\s+/i, "").trim() : (await readRequestToken?.(c))?.trim() ?? "";
+    if (token) {
       if (token.startsWith("eyJ") && appKeyResolver) {
         try {
           const [, payloadB64] = token.split(".");
@@ -1059,6 +1724,7 @@ function createServer(plugin, options = {}) {
   const store = new Store();
   const webhooks = new WebhookDispatcher();
   const tokenMap = /* @__PURE__ */ new Map();
+  store.track(tokenMap);
   if (options.tokens) {
     for (const [token, user] of Object.entries(options.tokens)) {
       tokenMap.set(token, {
@@ -1081,9 +1747,9 @@ function createServer(plugin, options = {}) {
     return defaultErrorHandler(err, c);
   };
   app.onError(renderError);
-  app.use("*", cors());
+  if (plugin.cors !== false) app.use("*", cors(plugin.cors));
   app.use("*", createErrorHandler(docsUrl));
-  app.use("*", authMiddleware(tokenMap, options.appKeyResolver, options.fallbackUser));
+  app.use("*", authMiddleware(tokenMap, options.appKeyResolver, options.fallbackUser, plugin.requestToken));
   if (plugin.rateLimit !== false) {
     const rateLimitCounters = /* @__PURE__ */ new Map();
     let lastPruneAt = Math.floor(Date.now() / 1e3);
@@ -1136,10 +1802,58 @@ function createServer(plugin, options = {}) {
     if (requests.length > 1e3) requests.shift();
     return response;
   };
-  const close = plugin.register(app, store, webhooks, baseUrl, tokenMap, { baseUrlDerived: options.baseUrlDerived }) ?? (async () => {
-  });
+  plugin.register(app, store, webhooks, baseUrl, tokenMap, { baseUrlDerived: options.baseUrlDerived });
   app.notFound((c) => renderError(notFound(), c));
-  return { app, store, webhooks, port, baseUrl, tokenMap, close };
+  const upgrade = (request, socket, head2) => {
+    const path = (request.url ?? "/").split("?")[0] ?? "/";
+    const handler = plugin.upgrade;
+    if (!handler || !isWebSocketUpgrade(request.headers)) {
+      socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    let settled = false;
+    const refuse = (status) => {
+      if (settled) return;
+      settled = true;
+      socket.end(`HTTP/1.1 ${status} ${refusalText(status)}\r
+Content-Length: 0\r
+Connection: close\r
+\r
+`);
+    };
+    const upgradeRequest = {
+      path,
+      headers: request.headers,
+      accept() {
+        if (settled) return void 0;
+        settled = true;
+        const connection = acceptWebSocket(request, socket, head2);
+        if (connection === void 0) refuse(400);
+        return connection;
+      },
+      refuse
+    };
+    try {
+      handler.call(plugin, upgradeRequest, store, baseUrl);
+      if (!settled) refuse(404);
+    } catch {
+      settled = true;
+      socket.destroy();
+    }
+  };
+  return { app, store, webhooks, port, baseUrl, tokenMap, upgrade };
+}
+function refusalText(status) {
+  switch (status) {
+    case 400:
+      return "Bad Request";
+    case 403:
+      return "Forbidden";
+    case 404:
+      return "Not Found";
+    default:
+      return "Error";
+  }
 }
 function escapeHtml(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -1846,6 +2560,7 @@ async function createCustomRuntime(definition, options = {}) {
       active: /* @__PURE__ */ new Set(),
       webhooks: new WebhookDispatcher({ signal: controller.signal, neutral: true })
     };
+    preserveHeadBody(gen.app);
     gen.app.onError((error, c) => {
       const status = error && typeof error === "object" && "status" in error ? Number(error.status) : 500;
       return c.json(
@@ -2112,7 +2827,7 @@ var SERVICE_REGISTRY = {
     label: "Vercel REST API emulator",
     endpoints: "projects, deployments, domains, env vars, users, teams, file uploads, protection bypass, blob storage",
     async load() {
-      const mod = await import("./dist-YME3TFL3.js");
+      const mod = await import("./dist-R5UPYF46.js");
       return { plugin: mod.vercelPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2139,7 +2854,7 @@ var SERVICE_REGISTRY = {
     label: "GitHub REST API emulator",
     endpoints: "users, repos, issues, PRs, comments, reviews, labels, milestones, branches, git data, orgs, teams, releases, webhooks, search, actions, checks, rate limit",
     async load() {
-      const mod = await import("./dist-2CGMHLIQ.js");
+      const mod = await import("./dist-UY2VMTBU.js");
       return {
         plugin: mod.githubPlugin,
         seedFromConfig: mod.seedFromConfig,
@@ -2203,7 +2918,7 @@ var SERVICE_REGISTRY = {
     label: "Google OAuth 2.0 / OpenID Connect + Gmail, Calendar, and Drive emulator",
     endpoints: "OAuth authorize, token exchange, userinfo, RS256 OIDC discovery and JWKS, token revocation, Gmail messages/drafts/threads/labels/history/settings, Calendar discovery/lists/events/freebusy, Drive files/uploads",
     async load() {
-      const mod = await import("./dist-MDHRQFSD.js");
+      const mod = await import("./dist-NT443OXU.js");
       return { plugin: mod.googlePlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2283,9 +2998,9 @@ var SERVICE_REGISTRY = {
   },
   slack: {
     label: "Slack API emulator",
-    endpoints: "auth, chat, conversations, users, profiles, presence, files, pins, bookmarks, views, reactions, team, OAuth, incoming webhooks, inspector",
+    endpoints: "auth, chat, conversations, users, profiles, presence, files, pins, bookmarks, views, search, reactions, team, OAuth, incoming webhooks, inspector",
     async load() {
-      const mod = await import("./dist-XAT7PXZC.js");
+      const mod = await import("./dist-KOE4QT3D.js");
       return { plugin: mod.slackPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2352,9 +3067,11 @@ var SERVICE_REGISTRY = {
               "bookmarks:write",
               "reactions:read",
               "reactions:write",
-              "team:read"
+              "team:read",
+              "usergroups:read",
+              "usergroups:write"
             ],
-            user_scopes: ["users:read", "users.profile:read"],
+            user_scopes: ["users:read", "users.profile:read", "search:read"],
             bot_name: "my-bot"
           }
         ],
@@ -2366,7 +3083,7 @@ var SERVICE_REGISTRY = {
     label: "Apple Sign In / OAuth emulator",
     endpoints: "OAuth authorize, token exchange, JWKS",
     async load() {
-      const mod = await import("./dist-MSKFTQBL.js");
+      const mod = await import("./dist-Y5UFV5BZ.js");
       return { plugin: mod.applePlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2391,7 +3108,7 @@ var SERVICE_REGISTRY = {
     label: "Microsoft Entra ID OAuth 2.0 / OpenID Connect emulator",
     endpoints: "OAuth authorize, token exchange, userinfo, OIDC discovery, Graph /me, logout, token revocation",
     async load() {
-      const mod = await import("./dist-C3TJXX5U.js");
+      const mod = await import("./dist-2UDJA7TC.js");
       return { plugin: mod.microsoftPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2416,7 +3133,7 @@ var SERVICE_REGISTRY = {
     label: "Okta OAuth 2.0 / OpenID Connect + management API emulator",
     endpoints: "OIDC discovery, JWKS, OAuth authorize/token/userinfo/introspect/revoke/logout, users, groups, apps, authorization servers",
     async load() {
-      const mod = await import("./dist-VH6EDCCN.js");
+      const mod = await import("./dist-KPXYCOGT.js");
       return { plugin: mod.oktaPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2444,7 +3161,7 @@ var SERVICE_REGISTRY = {
     label: "AWS cloud service emulator",
     endpoints: "S3 (buckets, objects), SQS (queues, messages), Cognito (User Pools, OAuth, JWTs, Identity Pools), IAM (users, roles, access keys), STS (assume role, web identity, caller identity), KMS (keys, encrypt, decrypt)",
     async load() {
-      const mod = await import("./dist-UBKVXCTU.js");
+      const mod = await import("./dist-AQQ2LHO7.js");
       return { plugin: mod.awsPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2466,7 +3183,7 @@ var SERVICE_REGISTRY = {
     label: "Resend email API emulator",
     endpoints: "emails with idempotency, recipient restrictions, send attempts, domains, contacts, API keys, inbox UI",
     async load() {
-      const mod = await import("./dist-BI3Q7RNE.js");
+      const mod = await import("./dist-46WDMAT3.js");
       return { plugin: mod.resendPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2483,7 +3200,7 @@ var SERVICE_REGISTRY = {
     label: "Stripe payments emulator",
     endpoints: "customers, payment methods, customer sessions, payment intents, charges, products, prices, checkout sessions, webhooks",
     async load() {
-      const mod = await import("./dist-O6TQREAE.js");
+      const mod = await import("./dist-NPOMCKJK.js");
       return { plugin: mod.stripePlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2501,7 +3218,7 @@ var SERVICE_REGISTRY = {
     label: "MongoDB Atlas service emulator",
     endpoints: "Atlas Admin API v2 (projects, clusters, database users, databases, collections), Atlas Data API v1 (findOne, find, insertOne, insertMany, updateOne, updateMany, deleteOne, deleteMany, aggregate)",
     async load() {
-      const mod = await import("./dist-NDJDEDCT.js");
+      const mod = await import("./dist-Y27R46XZ.js");
       return { plugin: mod.mongoatlasPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2520,7 +3237,7 @@ var SERVICE_REGISTRY = {
     label: "Clerk authentication and user management emulator",
     endpoints: "OIDC discovery, JWKS, OAuth authorize/token/userinfo, users, email addresses, organizations, memberships, invitations, sessions",
     async load() {
-      const mod = await import("./dist-ZOK6X7RE.js");
+      const mod = await import("./dist-THVGFYVV.js");
       return { plugin: mod.clerkPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2559,7 +3276,7 @@ var SERVICE_REGISTRY = {
     label: "Linear GraphQL API emulator",
     endpoints: "GraphQL, OAuth, issues, teams, users, workflow states, comments, labels, projects, cycles, webhooks, agent sessions and activities, inspector",
     async load() {
-      const mod = await import("./dist-BE5DUODX.js");
+      const mod = await import("./dist-HNZH7YG2.js");
       return { plugin: mod.linearPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2622,9 +3339,9 @@ var SERVICE_REGISTRY = {
   },
   twilio: {
     label: "Twilio API emulator",
-    endpoints: "accounts, API keys, phone numbers, Programmable Messaging, Messaging Services, Verify, Voice, webhooks, simulator, inspector",
+    endpoints: "accounts, API keys, phone numbers, available phone number search, Programmable Messaging, Messaging Services, Verify, Voice, webhooks, simulator, inspector",
     async load() {
-      const mod = await import("./dist-O4SBDULO.js");
+      const mod = await import("./dist-SJ47AWKX.js");
       return { plugin: mod.twilioPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback(cfg) {
@@ -2677,10 +3394,10 @@ var SERVICE_REGISTRY = {
     }
   },
   ai: {
-    label: "AI provider emulator for OpenAI Responses, Chat Completions, and Anthropic Messages",
-    endpoints: "OpenAI Responses, Chat Completions, Anthropic Messages, models list, stored responses, call record, live rules, reset, inspector",
+    label: "AI provider emulator for OpenAI, Anthropic, Gemini, and media, video, and decision APIs",
+    endpoints: "OpenAI Responses, Chat Completions, Anthropic Messages, Gemini generateContent, OpenAI and xAI images, OpenAI and ElevenLabs audio, OpenAI, xAI, and Veo video jobs, decision models, models list, stored responses, call record, live rules, reset, inspector",
     async load() {
-      const mod = await import("./dist-GHHDETJZ.js");
+      const mod = await import("./dist-JJHSKJU6.js");
       return { plugin: mod.aiPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2701,11 +3418,103 @@ var SERVICE_REGISTRY = {
       }
     }
   },
+  expo: {
+    label: "Expo Push Service emulator",
+    endpoints: "push send (single, batch, gzip), tickets, receipts, injectable failures, seeded variants, sent-message record, inbox",
+    async load() {
+      const mod = await import("./dist-QDII5GRA.js");
+      return { plugin: mod.expoPlugin, seedFromConfig: mod.seedFromConfig };
+    },
+    defaultFallback() {
+      return { login: "expo_test", id: 1, scopes: [] };
+    },
+    initConfig: {
+      expo: {
+        seed: 1,
+        devices: [{ token: "ExponentPushToken[test-device]", project: "@acme/app", platform: "ios" }],
+        failures: [
+          {
+            id: "gone",
+            match: { token: "ExponentPushToken[gone]" },
+            fail: { at: "receipt", error: "DeviceNotRegistered" }
+          }
+        ]
+      }
+    }
+  },
+  webauthn: {
+    label: "WebAuthn passkey emulator",
+    endpoints: "passkey registration, scoped and discoverable authentication, credential management",
+    async load() {
+      const mod = await import("./dist-66VEGK7V.js");
+      return { plugin: mod.webauthnPlugin, seedFromConfig: mod.seedFromConfig };
+    },
+    defaultFallback() {
+      return { login: "webauthn_test", id: 1, scopes: [] };
+    },
+    initConfig: {
+      webauthn: {
+        rp_id: "localhost"
+      }
+    }
+  },
+  shopify: {
+    label: "Shopify Storefront GraphQL API emulator",
+    endpoints: "Storefront GraphQL (/api/:version/graphql.json), @inContext localization, products, variants, encoded variant matrix, collections, filters, search, predictiveSearch, cart mutations, local checkout UI, menus, pages, blogs, articles, sitemap, metafields, metaobjects, PNG placeholder CDN, inspector",
+    async load() {
+      const mod = await import("./dist-GABJP2VB.js");
+      return { plugin: mod.shopifyPlugin, seedFromConfig: mod.seedFromConfig };
+    },
+    defaultFallback() {
+      return { login: "shopify_storefront", id: 1, scopes: [] };
+    },
+    initConfig: {
+      shopify: {
+        shop: {
+          name: "My Local Store",
+          currency: "USD"
+        },
+        products: [
+          {
+            title: "Classic Hoodie",
+            handle: "classic-hoodie",
+            vendor: "Acme",
+            product_type: "Apparel",
+            tags: ["hoodie", "apparel"],
+            options: [
+              { name: "Color", values: ["Black", "Gray"] },
+              { name: "Size", values: ["S", "M", "L"] }
+            ],
+            price: "68.00",
+            inventory_quantity: 10
+          },
+          {
+            title: "Everyday Cap",
+            handle: "everyday-cap",
+            vendor: "Acme",
+            product_type: "Accessories",
+            tags: ["hat", "accessories"],
+            price: "28.00",
+            inventory_quantity: 15
+          }
+        ],
+        collections: [
+          {
+            title: "All Products",
+            handle: "all",
+            product_handles: ["classic-hoodie", "everyday-cap"]
+          }
+        ],
+        discounts: [{ code: "SAVE10", kind: "PERCENTAGE", value: 10 }],
+        storefront_tokens: [{ token: "shptka_emulate_public", kind: "sf_public" }]
+      }
+    }
+  },
   telegram: {
     label: "Telegram Bot API emulator",
     endpoints: "Bot API at /bot<token>/<method> (messages, media, files, webhooks, getUpdates, forum topics, commands, descriptions), control API, inspector",
     async load() {
-      const mod = await import("./dist-NT7WDJ2O.js");
+      const mod = await import("./dist-JTH56LMN.js");
       return { plugin: mod.telegramPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2733,7 +3542,7 @@ var SERVICE_REGISTRY = {
     label: "WorkOS API emulator (via @workos/emulate)",
     endpoints: "AuthKit authorize/authenticate, user management, organizations, sessions, JWKS, SSO, API keys",
     async load() {
-      const mod = await import("./dist-SLWQ3PS2.js");
+      const mod = await import("./dist-KTFNBIUS.js");
       return { plugin: mod.workosPlugin, seedFromConfig: mod.seedFromConfig };
     },
     defaultFallback() {
@@ -2862,12 +3671,14 @@ async function createBuiltinEmulator(options) {
   }
   const loaded = await entry.load();
   let handler;
+  let upgrade;
   await assertPortFree(options.hostname, port);
   const httpServer = serve({
     fetch: (request) => handler ? handler(request) : new Response("Starting", { status: 503 }),
     port,
     hostname: options.hostname,
-    abortOnClose: loaded.plugin.abortOnClose
+    abortOnClose: loaded.plugin.abortOnClose,
+    upgrade: (request, socket, head2) => upgrade?.(request, socket, head2)
   });
   try {
     await waitForListening(httpServer);
@@ -2905,7 +3716,7 @@ async function createBuiltinEmulator(options) {
       store,
       webhooks,
       tokenMap,
-      close: closePlugin
+      upgrade: serveUpgrade
     } = createServer(loaded.plugin, {
       port,
       baseUrl,
@@ -2913,6 +3724,7 @@ async function createBuiltinEmulator(options) {
       appKeyResolver,
       fallbackUser
     });
+    upgrade = serveUpgrade;
     cachedResolver = loaded.createAppKeyResolver?.(store);
     const startupTokens = structuredClone(serializeTokenMap(tokenMap));
     const seed = () => {
@@ -2937,7 +3749,15 @@ async function createBuiltinEmulator(options) {
         seed();
       },
       close() {
-        return closing ??= closePlugin().then(() => closeHttpServer(httpServer));
+        return closing ??= (async () => {
+          const results = await Promise.allSettled([closeHttpServer(httpServer), loaded.plugin.close?.(store)]);
+          const failures = results.filter((result) => result.status === "rejected");
+          if (failures.length)
+            throw new AggregateError(
+              failures.map((failure) => failure.reason),
+              "Could not close emulator"
+            );
+        })();
       }
     };
   } catch (error) {
